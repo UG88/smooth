@@ -15,6 +15,13 @@ fn main() {
         let t = Instant::now();
         println!("== {a}");
         match a.as_str() {
+            "release-check" => {
+                let release = web::latest_release().expect("public update check").expect("verified release metadata");
+                let data = web::fetch(&release.url, smooth_core::release::LARGEST as usize, |_| {}).expect("public asset");
+                assert_eq!(data.len() as u64, release.size);
+                assert_eq!(util::sha256(&data), release.sum);
+                println!("Verified {} ({} bytes) sha256={}", release.version, release.size, release.sum);
+            }
             "sys" => {
                 println!("{:?}", util::system_look());
                 for m in util::monitors() {

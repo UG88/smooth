@@ -103,7 +103,11 @@ pub fn setup() -> Done {
         if update { "Smooth will restart. Your settings and shortcuts will be kept." } else { "Choose your taskbar and keyboard preferences when Smooth opens." },
         home().display()
     ));
-    let footer = HSTRING::from(format!("{}    ·    Version {}    ·    x64    ·    GPL-3.0", env!("CARGO_PKG_AUTHORS"), env!("CARGO_PKG_VERSION")));
+    let footer = HSTRING::from(format!(
+        "{}   ·   Version {}   ·   x64\nModified December 26, 2026 from fursonek/smooth.\n© Smooth contributors. GPL-3.0, without warranty.",
+        env!("CARGO_PKG_AUTHORS"),
+        env!("CARGO_PKG_VERSION")
+    ));
     let buttons = [
         TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: if update { w!("Update and launch") } else { w!("Install and launch\nFor this account only, with a Start menu shortcut") } },
         TASKDIALOG_BUTTON { nButtonID: 102, pszButtonText: w!("Source code and licenses\nSave the included ZIP and show it in File Explorer") },

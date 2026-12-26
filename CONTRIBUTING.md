@@ -40,7 +40,7 @@ cargo test --workspace
 
 [Publish Smooth](.github/workflows/release.yml) runs when the root Cargo.toml changes on main.
 For a new version it tests the build, verifies the installer and embedded source, creates the version tag, and publishes
-`Smooth-Setup.exe` and `SHA256SUMS.txt`. A push with an unchanged version leaves the release alone. To retry a failed
+`Smooth-Setup.exe`, `SHA256SUMS.txt` and `update.json`. A push with an unchanged version leaves the release alone. To retry a failed
 build after fixing it, run **Actions → Publish Smooth → Run workflow** on main.
 
 Verify the [latest release](https://github.com/UG88/smooth/releases/latest) and check **Settings → About** in Smooth.

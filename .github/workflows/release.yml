@@ -65,11 +65,26 @@ jobs:
           if ((Get-FileHash $embedded).Hash -ne (Get-FileHash 'out/Smooth-UG88-source.zip').Hash) { throw 'Embedded source mismatch' }
           $sha = (Get-FileHash $exe).Hash.ToLowerInvariant()
           "$sha  Smooth-Setup.exe" | Set-Content -Encoding ascii out/SHA256SUMS.txt
+          $root = "https://github.com/$env:GITHUB_REPOSITORY/releases"
+          $tag = "v$env:VERSION"
+          @{
+            tag_name = $tag
+            draft = $false
+            prerelease = $false
+            html_url = "$root/tag/$tag"
+            body = Get-Content notes.md -Raw
+            assets = @(@{
+              name = 'Smooth-Setup.exe'
+              browser_download_url = "$root/download/$tag/Smooth-Setup.exe"
+              size = (Get-Item -LiteralPath $exe).Length
+              digest = "sha256:$sha"
+            })
+          } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 out/update.json
       - name: Publish the installer and checksum
         if: steps.version.outputs.number != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.number }}
         run: |
-          gh release create "v$env:VERSION" out/Smooth-Setup.exe out/SHA256SUMS.txt --target "$env:GITHUB_SHA" --title "Smooth $env:VERSION · UG88" --notes-file notes.md --latest
+          gh release create "v$env:VERSION" out/Smooth-Setup.exe out/Smooth-UG88-source.zip out/SHA256SUMS.txt out/update.json --target "$env:GITHUB_SHA" --title "Smooth $env:VERSION · UG88" --notes-file notes.md --latest
           if ($LASTEXITCODE) { exit 1 }

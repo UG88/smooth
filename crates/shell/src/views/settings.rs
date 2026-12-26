@@ -437,7 +437,8 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
-            l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
+            l.note(tr("© Smooth contributors. UG88 edition modified December 26, 2026. You can redistribute and modify it under GPLv3. No warranty."));
+            l.button("GNU GPL v3", tr("Licence and terms"), tr("View licence"), Act::Url(format!("https://github.com/{}/blob/v{}/LICENSE", smooth_core::release::REPO, Version::own())));
             l.button(smooth_core::release::REPO, tr("Updates and downloads"), tr("Releases"), Act::Url(format!("https://github.com/{}/releases", smooth_core::release::REPO)));
             l.button(tr("Original project"), "fursonek/smooth", tr("Source code"), Act::Url("https://github.com/fursonek/smooth".into()));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);

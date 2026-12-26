@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.1
+
+Independent UG88 edition of fursonek/smooth, modified December 26, 2026. Copyright belongs to the respective contributors. Distributed under GNU GPL v3 without warranty. The matching source and licenses are available from this release and the installer.
+
+### More reliable updates
+
+- Smooth can still check for updates when GitHub limits anonymous API requests. It verifies the installer name, version, size and SHA-256 before replacing the running copy.
+- Open Settings → About to check now. You choose when to install an update.
+
+If you have version 0.4.1 or earlier, run Smooth-Setup.exe once to switch to the UG88 update feed.
+
 ## 0.5.0
 
 ### First UG88 release

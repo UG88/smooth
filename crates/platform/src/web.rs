@@ -27,6 +27,17 @@ const LIMIT: usize = 8 << 20;
 pub fn get(url: &str) -> Result<String> {
     fetch(url, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
+
+/// GitHub's public API quota is shared by everyone on one IP. Releases also
+/// carry a small copy of the metadata, validated by the same parser.
+pub fn latest_release() -> Result<Option<smooth_core::release::Release>> {
+    use smooth_core::release::{read, REPO};
+    let json = match get(&format!("https://api.github.com/repos/{REPO}/releases/latest")) {
+        Err(e) if e.code() == status(403) || e.code() == status(429) => get(&format!("https://github.com/{REPO}/releases/latest/download/update.json"))?,
+        result => result?,
+    };
+    Ok(read(&json))
+}
 /// The server has answered that there is no such thing.
 pub fn missing(e: &Error) -> bool {
     e.code() == status(404)
