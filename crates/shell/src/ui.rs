@@ -77,7 +77,6 @@ pub mod g {
     pub const STASH: char = '\u{F0E3}';
     pub const BOLT: char = '\u{E945}';
     pub const SCREEN: char = '\u{E7F4}';
-    pub const PLACE: char = '\u{E707}';
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
@@ -316,13 +315,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
-        let secret = f == Field::WifiPassword;
+        let secret = f == Field::WifiPassword && !self.st.wifi.reveal;
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(t.text.clone());
         if shown.is_empty() {
             self.text(placeholder, a, size, 400, self.c.faint);
         }
-        let x = |at: usize| self.p.measure(&mask(t.before(at)), size, 400);
+        let x = |at: usize| {
+            let text = mask(t.before(at));
+            if f == Field::WifiPassword {
+                self.p.shared().measure_uncached(&text, size, 400, None).0
+            } else {
+                self.p.measure(&text, size, 400)
+            }
+        };
         let caret = x(t.caret);
         let marked = t.selection();
         let marked = (marked.0 != marked.1).then(|| (x(marked.0), x(marked.1)));

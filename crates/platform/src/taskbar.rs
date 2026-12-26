@@ -58,7 +58,21 @@ fn ask(what: impl FnOnce() + Send + 'static) {
     static ASKER: OnceLock<Sender<Job>> = OnceLock::new();
     let asker = ASKER.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
-        crate::util::thread("taskbar", move || rx.into_iter().for_each(|job| job()));
+        // Explorer can slide an auto-hidden bar back on screen without another
+        // SHOW event. Repair missed events even while the UI is busy.
+        crate::util::thread("taskbar", move || loop {
+            if COVERING.load(SeqCst) {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(job) => job(),
+                    Err(RecvTimeoutError::Timeout) => cover(),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else if let Ok(job) = rx.recv() {
+                job();
+            } else {
+                break;
+            }
+        });
         tx
     });
     let _ = asker.send(Box::new(what));
@@ -82,8 +96,9 @@ pub fn finish(time: Duration) -> bool {
     }
 }
 
-/// It is being given back, so nobody may hide it again.
-static RETURNED: AtomicBool = AtomicBool::new(false);
+/// Only the process that successfully saved the original state may hide bars.
+/// A leftover note alone doesn't give a trial run or a guard ownership.
+static COVERING: AtomicBool = AtomicBool::new(false);
 
 pub fn hidden() -> bool {
     note().exists()
@@ -94,7 +109,7 @@ pub fn hide() {
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
             return;
         }
-        RETURNED.store(false, SeqCst);
+        COVERING.store(true, SeqCst);
         // Out of sight first: that needs no answer.
         cover();
         if state.is_some() {
@@ -105,12 +120,12 @@ pub fn hide() {
 }
 /// Hide what Explorer has shown again.
 pub fn cover() {
-    if RETURNED.load(SeqCst) || !hidden() {
+    if !COVERING.load(SeqCst) || !hidden() {
         return;
     }
     for h in explorer_bars() {
         unsafe {
-            if IsWindowVisible(h).as_bool() {
+            if IsWindowVisible(h).as_bool() && COVERING.load(SeqCst) {
                 // Not waiting: if Explorer hangs, the bar must not hang with it.
                 let _ = ShowWindowAsync(h, SW_HIDE);
             }
@@ -121,7 +136,7 @@ pub fn cover() {
 pub fn cover_again() {
     cover();
     ask(|| {
-        if !RETURNED.load(SeqCst) && hidden() {
+        if COVERING.load(SeqCst) && hidden() {
             set_state(ABS_AUTOHIDE);
             cover();
         }
@@ -129,6 +144,7 @@ pub fn cover_again() {
 }
 /// Put everything back, without waiting for Explorer longer than that. The guard does what is not done by then.
 pub fn give_back(time: Duration) {
+    COVERING.store(false, SeqCst);
     ask(restore);
     if !time.is_zero() {
         finish(time);
@@ -136,13 +152,13 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    COVERING.store(false, SeqCst);
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {
         // Explorer is not running; it will start with a visible taskbar and the note stays for later.
         return;
     }
-    RETURNED.store(true, SeqCst);
     let show = || {
         for h in &bars {
             unsafe {

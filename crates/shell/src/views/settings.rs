@@ -193,6 +193,10 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.section("Wi-Fi");
+            l.toggle(tr("Live Wi-Fi list"), tr("Scan only while the Wi-Fi panel is open"), cfg.general.live_wifi, |c| c.general.live_wifi ^= true);
+            l.button(tr("Location access"), tr("Required for nearby networks in Smooth"), tr("Location settings"), Act::Url(crate::wifi::LOCATION.into()));
+            l.button(tr("Wi-Fi settings"), tr("Manage Wi-Fi in Windows"), tr("Open settings"), Act::Url(crate::wifi::SETTINGS.into()));
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -420,6 +424,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::About => {
             l.section(smooth_core::APP);
+            l.button(env!("CARGO_PKG_AUTHORS"), tr("Author of this build"), "GitHub ↗", Act::Url(env!("CARGO_PKG_HOMEPAGE").into()));
             let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
@@ -433,6 +438,8 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
+            l.button(smooth_core::release::REPO, tr("Updates and downloads"), tr("Releases"), Act::Url(format!("https://github.com/{}/releases", smooth_core::release::REPO)));
+            l.button(tr("Original project"), "fursonek/smooth", tr("Source code"), Act::Url("https://github.com/fursonek/smooth".into()));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
     }

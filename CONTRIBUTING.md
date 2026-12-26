@@ -33,12 +33,18 @@ cargo test --workspace
 ## Making a release
 
 1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
-   Use headings, lists and plain sentences; the program shows nothing else.
+   Use headings, lists and plain sentences.
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
-3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
+3. Run `cargo test --workspace --locked` and check the installer with `./package.ps1` in PowerShell 7.
+4. Commit the source, version, lockfile and release notes. Push to `main` in `UG88/smooth`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smooth offers the new version within six hours,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[Publish Smooth](.github/workflows/release.yml) runs when the root Cargo.toml changes on main.
+For a new version it tests the build, verifies the installer and embedded source, creates the version tag, and publishes
+`Smooth-Setup.exe` and `SHA256SUMS.txt`. A push with an unchanged version leaves the release alone. To retry a failed
+build after fixing it, run **Actions → Publish Smooth → Run workflow** on main.
+
+Verify the [latest release](https://github.com/UG88/smooth/releases/latest) and check **Settings → About** in Smooth.
+Automatic checks run every six hours when enabled. The user chooses when to install. Publish fixes under a higher version.
 
 ## Reporting a problem
 

@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.0
+
+### First UG88 release
+
+- Install Smooth with a single Windows 11 x64 setup file. Open Settings → About to check for updates from UG88/smooth.
+- Use the Wi-Fi tile for the Windows picker or open its arrow for saved networks, manual entry and QR sharing.
+- Turn on the optional live list to see nearby networks after granting Windows location access.
+- Long Wi-Fi names now leave space for the arrow. Smooth also restores the taskbar and restarts quietly after interruptions.
+
+If you have a 0.4.1 build, run Smooth-Setup.exe once to switch to the UG88 update feed.
+
 ## 0.4.1
 
 ### Fixed

@@ -257,8 +257,9 @@ impl App {
             }
 
             Act::Wifi(on) => {
-                self.st.net.wifi = Some(on);
                 let _ = self.to.net.send(net::Cmd::WifiPower(on));
+                self.stop_wifi_scan();
+                self.later(Tick::Rescan, 1000);
                 self.dirty |= topic::NET;
             }
             Act::Bluetooth(on) => {
@@ -266,20 +267,7 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
-            Act::Connect(ssid, ask) => {
-                if ask {
-                    self.st.drafts.insert(Field::WifiPassword, TextBox::default());
-                    self.st.wifi_ask = Some(ssid);
-                    self.set_field(Some(Field::WifiPassword));
-                    self.dirty |= topic::VIEW;
-                } else {
-                    self.st.wifi_ask = None;
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, None));
-                }
-            }
-            Act::Disconnect => {
-                let _ = self.to.net.send(net::Cmd::Disconnect);
-            }
+            Act::WifiMenu(action) => self.wifi_action(action),
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
@@ -335,7 +323,18 @@ impl App {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
-                    util::open(&u);
+                    if matches!(u.as_str(), crate::wifi::PICKER | crate::wifi::SETTINGS | crate::wifi::KNOWN | crate::wifi::LOCATION) {
+                        let launched = windows::Foundation::Uri::CreateUri(&windows::core::HSTRING::from(&u))
+                            .and_then(|uri| windows::System::Launcher::LaunchUriAsync(&uri))
+                            .and_then(|op| op.join())
+                            .unwrap_or(false);
+                        if launched {
+                            return;
+                        }
+                    }
+                    if !util::open(&u) && u == crate::wifi::PICKER {
+                        util::open(crate::wifi::SETTINGS);
+                    }
                 });
             }
             Act::Reveal(p) => {
@@ -482,6 +481,14 @@ impl App {
 
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
+        if matches!(f, Field::WifiName | Field::WifiPassword) {
+            if f == Field::WifiName && self.st.wifi.security != net::Security::Open {
+                self.set_field(Some(Field::WifiPassword));
+            } else {
+                self.wifi_action(crate::wifi::Action::Submit);
+            }
+            return;
+        }
         let text = self.st.draft(f).trim().to_string();
         let clear = |a: &mut App| {
             a.st.drafts.insert(f, TextBox::default());
@@ -516,14 +523,7 @@ impl App {
                     self.timer(s, false);
                 }
             }
-            Field::WifiPassword => {
-                if let Some(ssid) = self.st.wifi_ask.take() {
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
-                }
-                clear(self);
-                self.set_field(None);
-                self.dirty |= topic::VIEW;
-            }
+            Field::WifiName | Field::WifiPassword => unreachable!(),
             Field::Town => {
                 if let Some(t) = self.st.towns.first().cloned() {
                     clear(self);
@@ -568,6 +568,9 @@ impl App {
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
         let Some(f) = self.st.field else { return };
+        if matches!(f, Field::WifiName | Field::WifiPassword) {
+            return;
+        }
         let t = self.st.draft(f).trim().to_string();
         match f {
             Field::Name => self.set(|c| c.general.name = t),

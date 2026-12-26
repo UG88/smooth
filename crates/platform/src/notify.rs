@@ -125,6 +125,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     late += 1;
                     continue;
                 }
+                // The WinRT text fallback can terminate this process with three or
+                // more notifications. Keep the last good snapshot and retry the DB.
+                None if ids.len() >= 3 => continue,
                 None => list.into_iter().filter_map(|n| ask(&n).ok()).collect(),
             };
             // One that is not written down yet is there the next time. If it never is, that is that.

@@ -38,7 +38,7 @@ pub fn autostart() -> bool {
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\" --background", exe().display()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
@@ -53,6 +53,99 @@ fn home() -> PathBuf {
 }
 fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+}
+
+static SOURCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/source.zip"));
+
+fn installed_path(path: &Path, folder: &Path) -> bool {
+    path.file_name().is_some_and(|s| s.eq_ignore_ascii_case("smooth.exe")) && path.parent().is_some_and(|p| p == folder || p.as_os_str().eq_ignore_ascii_case(folder.as_os_str()))
+}
+
+/// The downloaded copy shows Setup even if the browser renamed it. The installed
+/// copy always starts the shell directly, including on a watchdog restart.
+pub fn is_setup() -> bool {
+    !SOURCE.is_empty() && !installed_path(&exe(), &home())
+}
+
+pub fn extract_source() -> windows::core::Result<PathBuf> {
+    if !SOURCE.starts_with(b"PK\x03\x04") {
+        return Err(wrong("This developer build has no bundled source archive."));
+    }
+    let dir = util::data_dir();
+    std::fs::create_dir_all(&dir).map_err(wrong)?;
+    let name = format!("Smooth-UG88-{}-source", env!("CARGO_PKG_VERSION"));
+    for i in 0..100 {
+        let file = dir.join(if i == 0 { format!("{name}.zip") } else { format!("{name}-{i}.zip") });
+        match std::fs::File::create_new(&file) {
+            Ok(mut f) => {
+                f.write_all(SOURCE).map_err(wrong)?;
+                return Ok(file);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if file.metadata().is_ok_and(|m| m.len() == SOURCE.len() as u64) && std::fs::read(&file).is_ok_and(|bytes| bytes == SOURCE) {
+                    return Ok(file);
+                }
+            }
+            Err(e) => return Err(wrong(e)),
+        }
+    }
+    Err(wrong("Could not save a new source archive."))
+}
+
+pub fn setup() -> Done {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Controls::*;
+    let update = home().join("smooth.exe").is_file();
+    let title = if update { w!("Update Smooth") } else { w!("Install Smooth") };
+    let description = HSTRING::from(format!(
+        "A floating taskbar and quick settings for Windows 11.\n\n{}\n\nInstall location\n{}",
+        if update { "Smooth will restart. Your settings and shortcuts will be kept." } else { "Choose your taskbar and keyboard preferences when Smooth opens." },
+        home().display()
+    ));
+    let footer = HSTRING::from(format!("{}    ·    Version {}    ·    x64    ·    GPL-3.0", env!("CARGO_PKG_AUTHORS"), env!("CARGO_PKG_VERSION")));
+    let buttons = [
+        TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: if update { w!("Update and launch") } else { w!("Install and launch\nFor this account only, with a Start menu shortcut") } },
+        TASKDIALOG_BUTTON { nButtonID: 102, pszButtonText: w!("Source code and licenses\nSave the included ZIP and show it in File Explorer") },
+    ];
+    let mut button = 0;
+    unsafe {
+        let dialog = TASKDIALOGCONFIG {
+            cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+            hInstance: GetModuleHandleW(None)?.into(),
+            dwFlags: TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+            dwCommonButtons: TDCBF_CANCEL_BUTTON,
+            pszWindowTitle: w!("Smooth Setup"),
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: PCWSTR(std::ptr::without_provenance(1)) },
+            pszMainInstruction: title,
+            pszContent: PCWSTR(description.as_ptr()),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: 101,
+            pszFooter: PCWSTR(footer.as_ptr()),
+            cxWidth: 280,
+            ..Default::default()
+        };
+        TaskDialogIndirect(&dialog, Some(&mut button), None, None)?;
+    }
+    match button {
+        101 => install(),
+        102 => {
+            let archive = extract_source()?;
+            util::reveal(&archive.to_string_lossy());
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn only_the_installed_copy_skips_setup() {
+    let base = Path::new(r"C:\Example\Programs\Smooth");
+    assert!(installed_path(&base.join("smooth.exe"), base));
+    assert!(installed_path(&base.join("SMOOTH.EXE"), base));
+    assert!(!installed_path(Path::new(r"C:\Downloads\smooth.exe"), base));
+    assert!(!installed_path(&base.join("Smooth Setup (1).exe"), base));
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -84,6 +177,7 @@ pub fn install() -> Done {
         ("DisplayName", APP),
         ("DisplayVersion", env!("CARGO_PKG_VERSION")),
         ("Publisher", env!("CARGO_PKG_AUTHORS")),
+        ("URLInfoAbout", env!("CARGO_PKG_HOMEPAGE")),
         ("DisplayIcon", &path),
         ("InstallLocation", &home().to_string_lossy()),
         ("UninstallString", &format!("\"{path}\" --uninstall")),
@@ -96,7 +190,7 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\" --background"))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }

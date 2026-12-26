@@ -1,5 +1,17 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
+
+This build is maintained by [UNTILGAMER (UG88)](https://github.com/UG88) and is based on [fursonek/smooth](https://github.com/fursonek/smooth).
+
+**[Download Smooth Setup for Windows 11 x64](https://github.com/UG88/smooth/releases/latest/download/Smooth-Setup.exe)** · [Release notes](https://github.com/UG88/smooth/releases)
+
+Changes include the Windows installer, taskbar recovery, Wi-Fi controls and QR sharing. The installer includes the source for this build, the GPL-3.0 license and third-party notices. Choose **Source code and licenses** in Setup to extract them. To rebuild the installer from the extracted directory, run `./package.ps1` in PowerShell 7 with Rust stable MSVC, Visual Studio C++ build tools and the Windows SDK installed. The output is `out\Smooth Setup.exe`.
+
+In Quick settings, the Wi-Fi tile opens the Windows network picker by default. Use the arrow or right-click the tile to open Smooth's Wi-Fi panel. **Wi-Fi settings** and **Location settings** lead to Windows. **Saved networks** has its own page.
+
+**Live list** is off by default. To see nearby networks in Smooth, allow desktop apps to use location in Windows and enable **Live list** on the Wi-Fi panel or in Smooth Settings → General. This changes the main tile to open Smooth. With the nearby page open, Smooth requests a scan about every 30 seconds and reads the results after four seconds. It does not change Windows privacy settings. Turning off the option restores the Windows picker.
+
+For a saved password, choose **Password & QR** or open a saved profile. In Windows Settings select the network properties and choose **Show**. Smooth can also create a local QR code from a password you type. It never retrieves saved Wi-Fi passwords.
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
@@ -88,7 +100,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Double-click **Smooth-Setup.exe** and choose **Install and launch**. Windows adds a Start menu shortcut for the current user. If you have version 0.4.1 or earlier, run this installer once to switch to UG88 releases. Future versions appear in **Settings → About**. The following commands are also available on a regular development build.
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -132,7 +144,7 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | a public request to [UG88 releases](https://github.com/UG88/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |

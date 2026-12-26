@@ -63,9 +63,23 @@ fn main() {
                 let _tx = media::start(show("track"));
                 wait(900);
             }
+            "wifi-status" => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let requests = net::start(std::sync::Arc::new(move |n| {
+                    let _ = tx.send(n);
+                }));
+                if let Ok(n) = rx.recv_timeout(std::time::Duration::from_secs(8)) {
+                    println!("radio={:?} wireless={} online={} profile_available={} bars={}", n.wifi, n.wireless, n.online, !n.name.is_empty(), n.bars);
+                }
+                let _ = requests.send(net::Cmd::Profiles);
+                if let Ok(n) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                    println!("saved_profiles={:?}", n.saved.as_ref().map(Vec::len));
+                }
+            }
             "net" => {
                 let tx = net::start(show("net"));
-                let _ = tx.send(net::Cmd::Scan);
+                let _ = tx.send(net::Cmd::Profiles);
+                let _ = tx.send(net::Cmd::BluetoothDevices);
                 wait(4000);
             }
             "power" => {

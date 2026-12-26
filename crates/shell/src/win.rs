@@ -61,7 +61,26 @@ pub enum Call {
     Quit = 2,
 }
 
+impl Call {
+    fn decode(value: usize) -> Option<Self> {
+        match value {
+            1 => Some(Self::Show),
+            2 => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn unknown_messages_never_open_settings() {
+    assert_eq!(Call::decode(0), None);
+    assert_eq!(Call::decode(usize::MAX), None);
+    assert_eq!(Call::decode(Call::Show as usize), Some(Call::Show));
+    assert_eq!(Call::decode(Call::Quit as usize), Some(Call::Quit));
+}
+
 thread_local! {
+    static HOST_ID: Cell<isize> = const { Cell::new(0) };
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
@@ -207,8 +226,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // ABN_FULLSCREENAPP and friends: look at the windows again.
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
-            _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            // Broadcasts also reach both overlay windows on every display.
+            // Handle a shell restart once, on the control window only.
+            _ if m == explorer && explorer != 0 && me == HOST_ID.get() => push(Ev::Explorer),
+            _ if m == call && call != 0 && me == HOST_ID.get() => {
+                if let Some(c) = Call::decode(w.0) {
+                    push(Ev::Call(c));
+                }
+            }
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -241,6 +266,7 @@ pub fn host() -> Result<isize> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
+        HOST_ID.set(id(h));
         let _ = RegisterShellHookWindow(h);
         let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);

@@ -20,6 +20,7 @@ mod ui;
 mod uia;
 mod update;
 mod views;
+mod wifi;
 mod win;
 
 use smooth_platform::{taskbar, util};
@@ -29,10 +30,12 @@ use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smooth [option]
   (nothing)     start, or open the settings of the running copy
+  --background  start silently at login or after recovery, or leave a running copy alone
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
+  --source      extract the bundled source and licenses to the Smooth data folder
   --uninstall   remove that copy
   --version";
 
@@ -56,7 +59,9 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_polish(util::system_look().polish);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" if install::is_setup() => end(install::setup()),
+        "--source" => end(install::extract_source().map(|_| ())),
+        "" | "--try" | "--background" => run(first == "--try", first == "--background"),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -86,9 +91,12 @@ fn main() {
     }
 }
 
-fn run(trial: bool) {
+fn run(trial: bool, background: bool) {
     let since = Instant::now();
     while !guard::alone() {
+        if background {
+            return;
+        }
         // The other copy may be about to end. Then this one takes its place.
         match win::call(win::Call::Show) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
@@ -98,7 +106,7 @@ fn run(trial: bool) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
+    let how = app::Run { trial, background, hands_off: var("SMOOTH_TEST").is_some(), screens };
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);

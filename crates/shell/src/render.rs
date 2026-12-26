@@ -145,7 +145,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "quick-wifi" | "quick-wifi-long" => {
+            st.net.name = if name == "quick-wifi" { "Home88@wifi_5" } else { "Lighthouse Guest Network 5GHz" }.into();
+            What::Quick(Quick::Main)
+        }
         "wifi" => What::Quick(Quick::Wifi),
+        "wifi-live" | "wifi-denied" | "wifi-saved" | "wifi-add" | "wifi-qr" | "wifi-manage" | "wifi-add-show" | "wifi-qr-show" | "wifi-empty" => {
+            crate::wifi::demo(st, name);
+            What::Quick(Quick::Wifi)
+        }
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
@@ -331,7 +339,7 @@ fn new_version(newer: bool) -> Update {
         item("Notifications show the picture of whoever wrote."),
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
-    let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
+    let release = Release { version, notes, url: String::new(), size: 1, sum: String::new(), page: String::new() };
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
 }
 
@@ -536,21 +544,20 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
-    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
     st.net = os::net::Net {
+        nearby: os::net::Nearby::Idle,
         online: true,
         name: "Lighthouse".into(),
         wireless: true,
         bars: 3,
         wifi: Some(true),
         bluetooth: Some(true),
-        networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
-        blocked: false,
-        failed: Some("Harbour Guest".into()),
+        saved: Some(["Lighthouse", "Harbour Guest", "Library", "Studio"].into_iter().map(|s| os::net::Saved { name: s.into(), managed: false }).collect()),
+        joining: None,
+        error: None,
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
     };
-    st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);

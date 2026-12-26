@@ -1,9 +1,10 @@
 //! Quick settings: what the status island grows into.
-use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
+use super::bar::{battery_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
+use smooth_platform::net::Net;
 use smooth_platform::power::Mode;
 use std::rc::Rc;
 
@@ -25,7 +26,8 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
             PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
-        Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Wifi => 476.0,
+        Quick::Bluetooth => 440.0,
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
@@ -36,7 +38,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
     let a = ui.p.area().inset(PAD, PAD);
     match q {
         Quick::Main => main(ui, a),
-        Quick::Wifi => wifi(ui, a),
+        Quick::Wifi => crate::wifi::draw(ui, a),
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Sound => {
             let mut a = a;
@@ -59,25 +61,64 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     ui.text(title, h, 15.0, 600, ui.c.text);
 }
 
+/// Text, separator and hit targets share one boundary, including at fractional DPI.
+fn wifi_tile(r: Rect) -> (Rect, Rect, Rect) {
+    let mut main = r;
+    let arrow = main.cut_right(34.0);
+    let mut caption = main.inset(8.0, 0.0);
+    caption.cut_left(36.0 + 6.0);
+    (main, arrow, caption)
+}
+
+#[test]
+fn wifi_caption_never_reaches_the_arrow() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let (main, arrow, caption) = wifi_tile(rect(16.0, 16.0, (W - 2.0 * PAD - 8.0) / 2.0, 62.0));
+        assert_eq!(main.right(), arrow.x);
+        assert!(arrow.x * scale - caption.right() * scale >= 8.0);
+        assert!(caption.w >= 80.0);
+    }
+}
+
 /// A wide tile: the left part switches, the arrow leads further.
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
     let c = ui.c;
     ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
-    let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
-    s.role = Role::Toggle(on);
-    let mut a = r.inset(11.0, 0.0);
+    let toggle = matches!(act, Act::Wifi(_) | Act::Bluetooth(_) | Act::Mute);
+    let networks = matches!(&more, Some(Act::Open(What::Quick(Quick::Wifi))));
+    let (main, arrow_area, caption) = wifi_tile(r);
+    if networks {
+        ui.p.fill(rect(main.right(), r.y + 14.0, 1.0, r.h - 28.0), 0.5, c.dim.alpha(0.4));
+    }
+    let s = ui.spot(if networks { main } else { r }, &format!("{title}: {sub}"), 17.0, act);
+    if networks {
+        s.tip = Some(format!("{title} · {sub}"));
+        s.detail = tr("Available networks").into();
+        s.alt = Act::Open(What::Quick(Quick::Wifi));
+    }
+    if toggle {
+        s.role = Role::Toggle(on);
+    }
+    let mut a = r.inset(if networks { 8.0 } else { 11.0 }, 0.0);
     let i = a.cut_left(36.0).center(36.0, 36.0);
     ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
         let b = a.cut_right(22.0);
-        ui.p.icon(g::RIGHT, b, 11.0, c.dim);
-        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
+        let hit = if networks { arrow_area } else { rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h) };
+        ui.p.icon(g::RIGHT, if networks { arrow_area } else { b }, 11.0, c.dim);
+        let label = if networks { tr("Wi-Fi settings") } else { tr("more") };
+        let arrow = ui.spot(hit, &format!("{title}: {label}"), 17.0, m);
+        if networks {
+            arrow.tip = Some(label.into());
+        }
     }
+    let a = if networks { caption } else { a };
+    let size = if networks && ui.p.measure(sub, 11.5, 400) > a.w && ui.p.measure(sub, 11.0, 400) <= a.w { 11.0 } else { 11.5 };
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
-    ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
+    ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), size, 400, c.dim);
 }
 
 fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act) {
@@ -100,26 +141,39 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
+fn wifi_status(n: &Net) -> (&str, char) {
+    if n.wifi == Some(false) {
+        (tr("Off"), g::WIFI[0])
+    } else if n.wireless {
+        (if n.name.is_empty() { tr("Connected") } else { &n.name }, g::WIFI[n.bars.min(4) as usize])
+    } else if n.wifi.is_none() {
+        (tr("Networks"), g::WIFI[4])
+    } else {
+        (tr("Not connected"), g::WIFI[0])
+    }
+}
+
+#[test]
+fn wifi_status_handles_hidden_names_and_other_adapters() {
+    let mut net = Net { wifi: Some(true), wireless: true, bars: 3, ..Default::default() };
+    assert_eq!(wifi_status(&net), (tr("Connected"), g::WIFI[3]));
+    net.name = "Home".into();
+    assert_eq!(wifi_status(&net).0, "Home");
+    net.wireless = false;
+    net.name = "Ethernet".into();
+    assert_eq!(wifi_status(&net).0, tr("Not connected"));
+    net.wifi = Some(false);
+    assert_eq!(wifi_status(&net).0, tr("Off"));
+}
+
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
-    let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
-    match n.wifi {
-        Some(on) if n.wireless || n.name.is_empty() => {
-            wide(ui, row[0], if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
-        }
-        w => wide(
-            ui,
-            row[0],
-            net_glyph(st),
-            tr("Network"),
-            name,
-            n.online,
-            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
-            w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
-        ),
-    }
+    let (name, glyph) = wifi_status(n);
+    let details = Act::Open(What::Quick(Quick::Wifi));
+    let networks = if st.cfg.general.live_wifi { details.clone() } else { Act::Url(crate::wifi::PICKER.into()) };
+    wide(ui, row[0], glyph, "Wi-Fi", name, n.wifi == Some(true), networks, Some(details));
     let bt = n.bluetooth.unwrap_or(false);
     let sub = match n.devices.iter().find(|d| d.connected) {
         _ if n.bluetooth.is_none() => tr("Not available"),
@@ -208,26 +262,6 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
 }
 
-fn wifi(ui: &mut Ui, mut a: Rect) {
-    let st = ui.st;
-    let on = st.net.wifi.unwrap_or(false);
-    head(ui, &mut a, "Wi-Fi", st.net.wifi.map(|on| (on, Act::Wifi(!on))));
-    let foot = a.cut_bottom(36.0);
-    ui.button(foot, None, tr("Network settings"), Kind::Normal, Act::Url("ms-settings:network-wifi".into()));
-    a.cut_bottom(10.0);
-    if !on {
-        ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
-    } else if st.net.blocked {
-        ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
-        ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
-    } else if st.net.networks.is_empty() {
-        ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
-    } else {
-        let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
-        ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
-    }
-}
-
 fn bluetooth(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let on = st.net.bluetooth.unwrap_or(false);
@@ -296,34 +330,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     match q {
-        Quick::Wifi => {
-            for w in &st.net.networks {
-                let r = a.cut_top(48.0).inset(0.0, 2.0);
-                let ask = w.secure && !w.known;
-                ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
-                let mut r = r.inset(12.0, 0.0);
-                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
-                r.cut_left(12.0);
-                if w.secure {
-                    ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
-                }
-                if w.connected {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
-                } else if st.net.failed.as_deref() == Some(&w.ssid) {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
-                    ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
-                } else {
-                    ui.text(&w.ssid, r, 13.0, 400, c.text);
-                }
-                if st.wifi_ask.as_deref() == Some(&w.ssid) {
-                    let mut f = a.cut_top(46.0).inset(0.0, 4.0);
-                    ui.button(f.cut_right(90.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
-                    f.cut_right(8.0);
-                    ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
-                }
-            }
-        }
+        Quick::Wifi => crate::wifi::rows(ui, a),
         Quick::Bluetooth => {
             for d in &st.net.devices {
                 let mut r = a.cut_top(48.0).inset(12.0, 2.0);

@@ -64,6 +64,7 @@ pub enum Tick {
     Files,
     Towns,
     Rescan,
+    WifiResults,
     Weather,
     Calendars,
     Github,
@@ -125,10 +126,27 @@ pub struct Services {
 pub struct Run {
     /// Beside the Windows taskbar: no keys taken, nothing hidden.
     pub trial: bool,
+    /// A recovery or login must never take focus to start the wizard.
+    pub background: bool,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
     pub screens: u32,
+}
+
+impl Run {
+    fn show_welcome(self, welcomed: bool) -> bool {
+        !welcomed && !self.hands_off && !self.background
+    }
+}
+
+#[test]
+fn only_an_interactive_first_launch_shows_setup() {
+    let first = Run::default();
+    assert!(first.show_welcome(false));
+    assert!(!first.show_welcome(true));
+    assert!(!Run { background: true, ..first }.show_welcome(false));
+    assert!(!Run { hands_off: true, ..first }.show_welcome(false));
 }
 
 pub struct App {
@@ -306,7 +324,7 @@ impl App {
             a.at(t, now);
         }
         a.arrived();
-        if !a.st.cfg.general.welcomed && !run.hands_off {
+        if run.show_welcome(a.st.cfg.general.welcomed) {
             a.open(What::Welcome(0), None, None);
         }
         Ok(a)
@@ -354,7 +372,12 @@ impl App {
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
                 }
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                // A continuous stream of window events must still leave time for
+                // the UI, worker replies and timers, including edge reveals.
+                for _ in 0..128 {
+                    if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        break;
+                    }
                     if m.message == WM_QUIT {
                         self.quit = true;
                     }
@@ -572,9 +595,23 @@ impl App {
                 }
             }
             Tick::Rescan => {
-                if matches!(self.panel(), Some(What::Quick(Quick::Wifi | Quick::Bluetooth))) {
-                    let _ = self.to.net.send(net::Cmd::Scan);
-                    self.after(Tick::Rescan, 10_000);
+                let cmd = match self.panel() {
+                    Some(What::Quick(Quick::Bluetooth)) => net::Cmd::BluetoothDevices,
+                    Some(What::Quick(Quick::Wifi)) => {
+                        if self.live_wifi() && !self.waiting(Tick::WifiResults) && !matches!(self.st.net.nearby, net::Nearby::Denied) {
+                            let _ = self.to.net.send(net::Cmd::StartScan);
+                            self.after(Tick::WifiResults, 4000);
+                        }
+                        net::Cmd::Profiles
+                    }
+                    _ => return,
+                };
+                let _ = self.to.net.send(cmd);
+                self.after(Tick::Rescan, if self.live_wifi() { 30_000 } else { 10_000 });
+            }
+            Tick::WifiResults => {
+                if self.live_wifi() {
+                    let _ = self.to.net.send(net::Cmd::ReadScan);
                 }
             }
             Tick::Weather => {
@@ -672,6 +709,7 @@ impl App {
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
+                taskbar::cover();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -680,6 +718,11 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::Refresh);
             }
             Ev::Visible(on) => {
+                if on {
+                    taskbar::cover();
+                } else if self.panel() == Some(&What::Quick(Quick::Wifi)) {
+                    self.close(false);
+                }
                 self.screen_time();
                 self.visible = on;
                 self.dirty |= topic::CLOCK;
@@ -854,8 +897,7 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
-                    taskbar::cover();
+                if !self.run.trial && st.cfg.general.replace_taskbar {
                     self.after(Tick::Cover, 300);
                 }
             }
@@ -1092,6 +1134,7 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
+        self.forget_password();
         (self.shown, self.hover, self.pointer, self.focus) = (Shown::default(), None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
@@ -1290,6 +1333,9 @@ impl App {
                 news: pointed || shot || self.news(full),
             });
             if s.side != side {
+                if side == Side::Here {
+                    taskbar::cover();
+                }
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
@@ -1372,6 +1418,9 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if what != What::Quick(Quick::Wifi) {
+            self.forget_password();
+        }
         self.close_menu();
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
@@ -1415,6 +1464,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.forget_password();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1486,6 +1536,7 @@ impl App {
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
+            self.save();
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
@@ -1499,7 +1550,12 @@ impl App {
         self.before = 0;
     }
     pub fn forget_password(&mut self) {
-        self.st.wifi_ask = None;
+        self.stop_wifi_scan();
+        if matches!(self.st.field, Some(Field::WifiName | Field::WifiPassword)) {
+            self.st.field = None;
+        }
+        self.st.wifi = Default::default();
+        self.st.drafts.remove(&Field::WifiName);
         self.st.drafts.remove(&Field::WifiPassword);
     }
     pub fn close_menu(&mut self) {
@@ -1711,7 +1767,10 @@ impl App {
         u.stage = Stage::Rest;
         match a {
             Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
+            Answer::Nothing => {
+                u.release = None;
+                u.stage = Stage::Failed(tr("No verified UG88 release available").into());
+            }
             Answer::Silence => {
                 if asked {
                     u.stage = Stage::Failed(tr("GitHub does not answer").into());

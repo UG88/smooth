@@ -429,6 +429,8 @@ pub fn watch(post: Post<Change>) {
                     return;
                 }
                 SHOWN.set(Some(now));
+                // Don't wait for the next UI frame when the pointer hits the edge.
+                crate::taskbar::cover();
                 Change::Taskbar
             }
             _ => Change::List,

@@ -124,9 +124,7 @@ impl Shared {
         if let Some(m) = self.widths.borrow().get(&key).filter(|_| wrap.is_none()) {
             return *m;
         }
-        let mut m = DWRITE_TEXT_METRICS::default();
-        let Ok(()) = self.layout(text, size, weight, wrap).and_then(|l| unsafe { l.GetMetrics(&mut m) }) else { return (0.0, 0.0) };
-        let out = (m.widthIncludingTrailingWhitespace, m.height);
+        let out = self.measure_uncached(text, size, weight, wrap);
         if wrap.is_none() {
             let mut w = self.widths.borrow_mut();
             if w.len() > 2000 {
@@ -135,6 +133,12 @@ impl Shared {
             w.insert(key, out);
         }
         out
+    }
+    /// Measure sensitive fields without retaining their contents in the width cache.
+    pub fn measure_uncached(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> (f32, f32) {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let Ok(()) = self.layout(text, size, weight, wrap).and_then(|l| unsafe { l.GetMetrics(&mut m) }) else { return (0.0, 0.0) };
+        (m.widthIncludingTrailingWhitespace, m.height)
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {

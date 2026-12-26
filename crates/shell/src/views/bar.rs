@@ -201,10 +201,10 @@ pub fn degrees(st: &State, t: f32) -> String {
 }
 pub fn net_glyph(st: &State) -> char {
     let n = &st.net;
-    if n.name.is_empty() {
-        g::OFFLINE
-    } else if n.wireless {
+    if n.wireless {
         g::WIFI[n.bars.min(4) as usize]
+    } else if n.name.is_empty() {
+        g::OFFLINE
     } else {
         g::ETHERNET
     }

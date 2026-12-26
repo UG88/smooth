@@ -1,32 +1,75 @@
-name: release
+name: Publish Smooth
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: ['Cargo.toml']
+  workflow_dispatch:
+
+concurrency:
+  group: publish-smooth
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
+    if: github.repository == 'UG88/smooth' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: The tag, the program and the changelog agree
+        with:
+          persist-credentials: false
+      - name: Check the version and prepare release notes
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          v="${TAG#v}"
-          grep -qx "version = \"$v\"" Cargo.toml
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p smooth-shell
-      - name: It says what it should
-        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
-      # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" target/release/smooth.exe --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md
+          $match = Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"$'
+          if ($match.Count -ne 1) { throw 'Expected one workspace version' }
+          $version = $match.Matches[0].Groups[1].Value
+          $published = gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty'
+          if ($LASTEXITCODE) { throw 'Could not check existing releases' }
+          if ($published -and [version]$published.TrimStart('v') -ge [version]$version) {
+            Write-Host "Already published $published"
+            exit 0
+          }
+          $notes = (Get-Content CHANGELOG.md -Raw) -split '(?m)^## '
+          $section = @($notes | Where-Object { $_.StartsWith("$version`n") -or $_.StartsWith("$version`r`n") })
+          if ($section.Count -ne 1 -or !$section[0].Substring($version.Length).Trim()) { throw 'Missing release notes' }
+          $section[0].Substring($version.Length).Trim() | Set-Content -Encoding utf8 notes.md
+          "number=$version" >> $env:GITHUB_OUTPUT
+      - name: Test and build the single-file installer
+        if: steps.version.outputs.number != ''
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --workspace --locked
+          if ($LASTEXITCODE) { exit 1 }
+          ./package.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item -LiteralPath 'out/Smooth Setup.exe' -Destination 'out/Smooth-Setup.exe'
+          $exe = Resolve-Path 'out/Smooth-Setup.exe'
+          $actual = & $exe --version | Out-String
+          if ($actual.Trim() -ne "Smooth $env:VERSION") { throw "Unexpected version $actual" }
+          $env:SMOOTH_HOME = Join-Path $env:RUNNER_TEMP 'source-check'
+          $env:SMOOTH_TEST = '1'
+          $process = Start-Process -FilePath $exe -ArgumentList '--source' -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw 'Source check failed' }
+          $embedded = Join-Path $env:SMOOTH_HOME "Smooth-UG88-$env:VERSION-source.zip"
+          if ((Get-FileHash $embedded).Hash -ne (Get-FileHash 'out/Smooth-UG88-source.zip').Hash) { throw 'Embedded source mismatch' }
+          $sha = (Get-FileHash $exe).Hash.ToLowerInvariant()
+          "$sha  Smooth-Setup.exe" | Set-Content -Encoding ascii out/SHA256SUMS.txt
+      - name: Publish the installer and checksum
+        if: steps.version.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          gh release create "v$env:VERSION" out/Smooth-Setup.exe out/SHA256SUMS.txt --target "$env:GITHUB_SHA" --title "Smooth $env:VERSION · UG88" --notes-file notes.md --latest
+          if ($LASTEXITCODE) { exit 1 }
