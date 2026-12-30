@@ -112,12 +112,10 @@ impl App {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
                 }
             }
-            Act::EndProcess(pid) => {
-                if !wins::end_task(pid) {
-                    self.say(tr("Windows did not allow it"), "");
-                }
-            }
             Act::Window(h) => {
+                if self.waiting(Tick::Switcher) {
+                    self.cancel_switch();
+                }
                 self.close(false);
                 wins::activate(h);
             }
@@ -223,7 +221,11 @@ impl App {
             }
 
             Act::Day(d) => {
+                if d < self.st.today() && self.st.field == Some(Field::Agenda) {
+                    self.set_field(None);
+                }
                 self.st.day = d;
+                self.later(Tick::CalendarPage, 100);
                 self.dirty |= topic::VIEW;
             }
             Act::Month => {
@@ -305,7 +307,16 @@ impl App {
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
-            Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::TrayMenu(i) => {
+                self.tray_click = None;
+                self.cancel(Tick::TrayClick);
+                self.cancel(Tick::Tip);
+                self.shown.tip = None;
+                self.dirty |= topic::VIEW;
+                if self.begin_tray_menu(i) {
+                    self.tray_icon(i, at, tray::Click::Right);
+                }
+            }
 
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
@@ -498,9 +509,14 @@ impl App {
             Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
-                let Some(e) = quickadd::parse(&text, today) else { return };
-                // On another day's page a day has to be named only to mean a different one.
-                let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
+                let selected = if f == Field::Agenda { self.st.day } else { today };
+                if selected < today {
+                    return;
+                }
+                let Some(e) = quickadd::parse_for(&text, today, selected) else { return };
+                let day = e.day;
+                self.show_focus(None);
+                self.set_field(Some(f));
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
                         self.st.todos.push(Todo { text: e.title, done: false, day });
@@ -509,9 +525,7 @@ impl App {
                     (_, m) => {
                         self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
                         self.events_changed();
-                        if f == Field::Todo {
-                            self.st.day = day;
-                        }
+                        self.st.day = day;
                     }
                 }
                 clear(self);
@@ -603,7 +617,5 @@ impl App {
     pub fn tidy(&mut self) {
         let today = self.st.today();
         self.st.todos.retain(|t| !(t.done && t.day < today));
-        let old = self.st.now - 90 * 86400;
-        self.st.own.retain(|e| e.start > old);
     }
 }

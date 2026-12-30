@@ -84,6 +84,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        "home-add" => {
+            st.day = st.today().add(1);
+            st.field = Some(Field::Agenda);
+            st.drafts.insert(Field::Agenda, TextBox::new("Lunch 13:00"));
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -436,6 +442,59 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         }
     })?;
     Ok((pw, ph, px))
+}
+
+#[test]
+#[ignore = "uses the Windows compositor"]
+fn home_agenda_keeps_its_input_and_caret_in_bounds() -> Result<()> {
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    let gfx = Gfx::new()?;
+    let mut st = demo(true, None, None);
+    st.events.clear();
+    st.own.clear();
+    for (height, scale, month, count, tab) in
+        [(720.0, 1.5, false, 0, Tab::Stash), (1080.0, 1.0, false, 0, Tab::Notes), (864.0, 1.25, false, 4, Tab::Todo), (720.0, 1.5, true, 4, Tab::Todo), (540.0, 2.0, true, 4, Tab::Notes)]
+    {
+        st.month = month;
+        st.tab = tab;
+        st.field = (count > 0).then_some(Field::Agenda);
+        st.drafts.insert(Field::Agenda, TextBox::new(if count > 0 { "Lunch 13:00" } else { "" }));
+        st.own = (0..count).map(|i| OwnEvent { title: "Meeting".into(), start: st.day.at(480 + i * 60) }).collect();
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0 / scale, h: height };
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &What::Home);
+        assert!(h <= height - 24.0);
+        gfx.offscreen((w * scale) as u32, (h * scale) as u32, scale, |p| {
+            let out = view(p, &st, ctx, &What::Home, rect(0.0, 0.0, w, h));
+            let field = out.spots.iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap().r;
+            assert_eq!(field.h, 40.0, "viewport {height}, month {month}, events {count}");
+            assert_eq!(h - field.bottom(), 18.0);
+            let add = out.spots.iter().find(|s| matches!(s.act, Act::Submit(Field::Agenda)));
+            assert_eq!(add.is_some(), count > 0);
+            if let Some(add) = add {
+                assert_eq!(add.r.right(), field.x);
+                assert_eq!(add.r.h, field.h);
+            }
+            let mut yesterday = out.spots.iter().any(|s| matches!(s.act, Act::Day(d) if d == st.today().add(-1)));
+            assert_eq!(out.caret.is_some(), st.field.is_some());
+            if let Some(caret) = out.caret {
+                assert!(caret.y > field.y && caret.bottom() < field.bottom());
+            }
+            if let Some((body, total)) = out.body {
+                assert!(body.h > 0.0 && body.bottom() <= field.y - 8.0);
+                p.inner(rect(body.x, body.y, body.w, total), |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    views::body(&mut ui, &What::Home);
+                    yesterday |= ui.out.spots.iter().any(|s| matches!(s.act, Act::Day(d) if d == st.today().add(-1)));
+                    assert!(ui.out.body.is_none());
+                    assert!(ui.out.spots.iter().all(|s| s.r.y >= 0.0 && s.r.bottom() <= total));
+                });
+            }
+            assert!(yesterday, "yesterday should be selectable even when empty");
+        })?;
+    }
+    Ok(())
 }
 
 /// A made-up day, so that every view has something to show.

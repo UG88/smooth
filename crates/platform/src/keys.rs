@@ -264,8 +264,12 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     let v = m.step(k.vkCode as u16, down, &on);
                     if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
-                        if matches!(key, Key::Switch(_)) {
-                            SWITCHING.store(true, Relaxed);
+                        match key {
+                            Key::Switch(_) => SWITCHING.store(true, Relaxed),
+                            // Do this here. A slow UI may process this release after the
+                            // next Alt+Tab has already started on the hook thread.
+                            Key::SwitchDone => SWITCHING.store(false, Relaxed),
+                            _ => {}
                         }
                         p(key);
                     }
@@ -380,6 +384,14 @@ mod tests {
         let v = run(&mut m, &on, &[(TAB, false), (0x31, true), (ALT, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::SwitchKey(0x31)) });
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
+    }
+    #[test]
+    fn mouse_commit_before_alt_release_masks_alt_without_switching_again() {
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(ALT, true), (TAB, true), (TAB, false)]);
+        let v = run(&mut m, &ALL, &[(ALT, false), (ALT, true), (TAB, true)]);
+        assert_eq!(v[0], Verdict { swallow: false, mask: true, key: None });
+        assert_eq!(v[2].key, Some(Key::Switch(false)));
     }
     #[test]
     fn releases_follow_their_presses() {

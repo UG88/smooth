@@ -28,6 +28,8 @@ pub enum Grab {
         place: Place,
         label: String,
         button: Button,
+        /// Keep Quick in place until release so its neighbours don't move under the pointer.
+        dismiss_quick: bool,
         x: f32,
         y: f32,
         drag: Option<String>,
@@ -247,13 +249,8 @@ impl App {
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
-        // Pointing chooses in the switcher.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
-            if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
-                self.st.selected = i;
-                self.dirty |= topic::VIEW;
-            }
-        }
+        // Opening the switcher under a stationary pointer also generates WM_MOUSEMOVE.
+        // Only an explicit press may override the keyboard selection.
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
@@ -299,7 +296,7 @@ impl App {
     pub fn show_tip(&mut self) {
         let Some((win, slot, Some(place))) = self.hover else { return };
         let Some(n) = self.index(win) else { return };
-        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() {
+        if !matches!(self.grab, Grab::None) || self.shown.menu.is_some() || self.tray_menu.is_some() {
             return;
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
@@ -336,22 +333,52 @@ impl App {
         self.hide_tip();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
-        if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
+        // An expanded card shares its island's slot, but clicks in the card
+        // must only dismiss the menu. Forward clicks on the actual bar.
+        let bar = hit.filter(|(slot, _)| self.is_island(n, *slot));
+        let bar_menu = button == Button::Right && bar.is_some();
+        let bar_click = button == Button::Left && matches!(bar, Some((_, Some(_))));
+        let dismissed_tray = self.dismiss_tray_menu();
+        if dismissed_tray {
+            let inside = self.shown.panel.as_ref().is_some_and(|p| p.quick_hit(self.screens[n].m.id, hit.map(|(slot, _)| slot)));
+            if inside {
+                // A click back on Quick belongs to the popup, not to the tile below it.
+                if !self.run.hands_off && wins::foreground() != h {
+                    win::focus(h);
+                }
+                let tray_icon = hit.and_then(|(slot, place)| self.screens[n].spot(slot, place?)).is_some_and(|(s, _)| matches!(s.alt, Act::TrayMenu(_)));
+                if button != Button::Right || !tray_icon {
+                    return;
+                }
+            } else if !bar_menu && !bar_click {
+                return self.close(true);
+            }
+        }
+        // Keep the current surface until release so a single right-click can
+        // retarget it without a close frame between the two app menus.
+        if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) && !bar_menu {
             self.close_menu();
-            // The menu was in the way of whatever is under it: this click only closed it.
-            return;
+            if !bar_click {
+                return;
+            }
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                self.act(Act::Open(What::Menu(Menu::Bar)), At { monitor: self.screens[n].m.id, slot, from: rect(x, y, 0.0, 0.0), x, y });
             } else {
                 self.set_field(self.home_field());
             }
             return;
         };
         let place = place.unwrap();
+        if button == Button::Left && slot == Slot::Sheet && self.panel() == Some(&What::Switcher) {
+            if let Act::Window(h) = spot.act {
+                // Alt can come up between mouse-down and mouse-up.
+                return self.act(Act::Window(h), At { monitor: self.screens[n].m.id, slot, from: r, x, y });
+            }
+        }
         // Using a panel that opened by itself makes it stay, and gives it the keyboard.
         if self.soft && button == Button::Left && matches!(spot.act, Act::Field(_)) {
             self.keep_open(h);
@@ -373,13 +400,18 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, dismiss_quick: dismissed_tray && bar_click, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
     }
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            // These controls already show selection or a value change. A ripple
+            // over the new state reads as a flash, especially on wide rows.
+            if matches!(s.what, What::Settings(_)) || s.page.spot(place).is_some_and(|p| matches!(p.role, Role::Radio(_) | Role::Toggle(_) | Role::Slider) || matches!(p.act, Act::Set(_))) {
+                return Ok(());
+            }
             s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                 Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
@@ -411,7 +443,7 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, button: b, dismiss_quick, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
@@ -422,7 +454,12 @@ impl App {
                 }
                 let at = At { monitor, slot, from, x, y };
                 match button {
-                    Button::Left => self.act(spot.act, at),
+                    Button::Left => {
+                        if dismiss_quick && matches!(self.panel(), Some(What::Quick(_))) {
+                            self.close(false);
+                        }
+                        self.act(spot.act, at);
+                    }
                     Button::Right => {
                         // The menu is about this one, so the card next to the results should be too.
                         if let Act::Result(i) = spot.act {
@@ -431,10 +468,6 @@ impl App {
                         }
                         let act = match (&spot.alt, slot) {
                             (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
-                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
-                                Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
-                                _ => spot.alt,
-                            },
                             _ => spot.alt,
                         };
                         self.act(act, at);
@@ -726,6 +759,7 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
+            VK_ESCAPE if self.dismiss_tray_menu() => return,
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE if self.panel() == Some(&What::Quick(Quick::Wifi)) && self.st.wifi.nested() => return self.wifi_action(crate::wifi::Action::Back),
             VK_ESCAPE => {
@@ -883,7 +917,7 @@ impl App {
         let Some((w, slot, p)) = self.focus else { return };
         let Some(n) = self.index(w) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, p).map(|(s, r)| (s.clone(), r)) else { return };
-        // Shift+F10 opens the normal menu, never the Shift+right click action (End task).
+        // Shift+F10 uses the same app callback as right-click.
         let act = if menu { s.alt } else { s.act };
         let (x, y) = if matches!(act, Act::Tray(_) | Act::TrayMenu(_)) { r.center_point() } else { (r.x, r.bottom()) };
         self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
@@ -974,25 +1008,25 @@ impl App {
                 self.volume_shown();
             }
             Key::Switch(back) => {
-                if self.st.switch.is_empty() {
+                if self.switch_all.is_empty() {
                     self.windows();
                     self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    order_windows(&mut self.switch_all, self.st.active, &self.recent_windows);
                     self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
+                    // From the desktop the first Tab should land on the first window.
+                    self.st.selected = if !back && !self.st.switch.contains(&self.st.active) { self.st.switch.len().saturating_sub(1) } else { 0 };
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
                 }
                 self.choose(if back { -1 } else { 1 });
             }
-            Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
-            Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
-                self.end_switch();
-                if let Some(h) = to {
-                    wins::activate(h);
+            Key::SwitchKey(k) => {
+                if !self.switch_all.is_empty() {
+                    self.switch_key(VIRTUAL_KEY(k));
                 }
             }
+            Key::SwitchDone => self.finish_switch(self.st.switch.get(self.st.selected).copied()),
         }
     }
     fn choose(&mut self, by: isize) {
@@ -1007,19 +1041,33 @@ impl App {
             self.open(What::Switcher, Some(self.here()), None);
         }
     }
-    pub fn end_switch(&mut self) {
+    fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
-        keys::SWITCHING.store(false, Relaxed);
         self.st.switch.clear();
         self.switch_all.clear();
+    }
+    pub fn cancel_switch(&mut self) {
+        keys::SWITCHING.store(false, Relaxed);
+        self.clear_switch();
+    }
+    fn finish_switch(&mut self, to: Option<isize>) {
+        // The hook already ended this key sequence. Do not cancel a newer one.
+        self.clear_switch();
         if self.panel() == Some(&What::Switcher) {
             self.close(false);
+        }
+        if let Some(h) = to {
+            wins::activate(h);
         }
     }
     fn switch_key(&mut self, k: VIRTUAL_KEY) {
         let filter = !self.st.draft(Field::Filter).is_empty();
         match k {
-            VK_ESCAPE => return self.end_switch(),
+            VK_ESCAPE | VK_RETURN => {
+                let to = self.st.switch.get(self.st.selected).copied().filter(|_| k == VK_RETURN);
+                keys::SWITCHING.store(false, Relaxed);
+                return self.finish_switch(to);
+            }
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
@@ -1028,17 +1076,20 @@ impl App {
                     wins::close(h);
                     self.st.switch.retain(|x| *x != h);
                     self.switch_all.retain(|x| *x != h);
+                    if self.switch_all.is_empty() {
+                        keys::SWITCHING.store(false, Relaxed);
+                        return self.finish_switch(None);
+                    }
                     self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
                     self.dirty |= topic::VIEW;
                 }
                 return;
             }
-            VK_RETURN => return self.key(keys::Key::SwitchDone),
             VIRTUAL_KEY(0x31..=0x39) if !filter => {
                 let i = (k.0 - VK_1.0) as usize;
-                if i < self.st.switch.len() {
-                    self.st.selected = i;
-                    self.key(keys::Key::SwitchDone);
+                if let Some(&h) = self.st.switch.get(i) {
+                    keys::SWITCHING.store(false, Relaxed);
+                    self.finish_switch(Some(h));
                 }
                 return;
             }
@@ -1153,6 +1204,11 @@ impl App {
     }
 }
 
+// Z-order puts always-on-top windows first, even when another window has focus.
+fn order_windows(windows: &mut [isize], active: isize, recent: &[isize]) {
+    windows.sort_by_key(|&h| (h != active, recent.iter().position(|&w| w == h).unwrap_or(usize::MAX)));
+}
+
 fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
@@ -1160,6 +1216,15 @@ fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switcher_prefers_focus_then_recent_windows_over_topmost() {
+        let mut windows = [5, 4, 1, 2, 3];
+        order_windows(&mut windows, 2, &[3, 1, 99]);
+        assert_eq!(windows, [2, 3, 1, 5, 4]);
+        order_windows(&mut windows, 3, &[3, 2, 1]);
+        assert_eq!(windows, [3, 2, 1, 5, 4]);
+    }
 
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {

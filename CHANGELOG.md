@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.2
+
+### Smoother settings and panels
+
+- Switching sections keeps the sidebar steady. Changing the theme, accent or taskbar position keeps your place on the page.
+- Panels settle without bouncing. Highlights glide between nearby controls and skip long jumps.
+
+### Taskbar and app menus
+
+- Right-click a hidden icon to open its app's menu. Click elsewhere inside Quick Settings to dismiss just the menu.
+- Switch between menus or activate another taskbar control in one click. Press Ctrl+Shift+C to copy an open standard tray menu as an image.
+- Alt+Tab now keeps the window you select with the mouse when you release Alt. Maximized windows leave the reserved taskbar area accessible.
+
+### Calendar
+
+- Browse earlier dates and review past events. For today or a future date, type an event and click + or press Enter to add it.
+
+Independent UG88 edition of fursonek/smooth, modified December 30, 2026. Distributed under GNU GPL v3 without warranty. The installer and release include the matching source and licenses.
+
 ## 0.5.1
 
 Independent UG88 edition of fursonek/smooth, modified December 26, 2026. Copyright belongs to the respective contributors. Distributed under GNU GPL v3 without warranty. The matching source and licenses are available from this release and the installer.

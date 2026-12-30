@@ -32,6 +32,17 @@ const TILE: f32 = 480.0;
 /// How much an icon grows right under the pointer.
 const GROWTH: f32 = 1.4;
 
+// Only slide between neighbours. A wide row is still just one row tall.
+fn neighbours(a: Rect, b: Rect) -> bool {
+    let (dx, dy) = ((a.cx() - b.cx()).abs(), (a.cy() - b.cy()).abs());
+    (a.w - b.w).abs() < 1.0 && (a.h - b.h).abs() < 1.0 && ((dx < 1.0 && dy < b.h * 1.6) || (dy < 1.0 && dx < b.w * 1.6))
+}
+
+fn select_frame(frame: &Frame, r: Rect, radius: f32, motion: Motion) -> Result<()> {
+    let spring = motion.feedback().filter(|_| frame.at().is_some_and(|a| neighbours(a, r)));
+    frame.go(r, radius, spring, Duration::ZERO)
+}
+
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
     rect(x, y, (r.right() * k).round() - x, (r.bottom() * k).round() - y)
@@ -128,7 +139,7 @@ impl Body {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.follow(), Duration::ZERO)?;
+                select_frame(self.ring.as_ref().unwrap(), px(r, k), q * k, cx.motion)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -274,7 +285,7 @@ impl Page {
     }
 
     /// `at`: the glass' target in units of the interface.
-    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect) -> Result<()> {
+    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, initial_scroll: f32) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
@@ -303,8 +314,8 @@ impl Page {
                         self.drop_part(&b.clip);
                     }
                     let mut b = Body::new(cx, &self.root, area, total)?;
-                    if let Some(old) = was {
-                        b.scroll = old.scroll.clamp(0.0, b.limit());
+                    b.scroll = was.map_or(initial_scroll, |old| old.scroll).clamp(0.0, b.limit());
+                    if b.scroll > 0.0 {
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
@@ -332,7 +343,7 @@ impl Page {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.follow(), Duration::ZERO)?;
+                select_frame(self.ring.as_ref().unwrap(), px(r, k), q * k, cx.motion)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -550,8 +561,7 @@ impl Page {
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
         };
         if let Some(f) = frame {
-            let (by, on) = if at.is_some() { (2.0 * k, cx.motion.feedback()) } else { (0.0, cx.motion.bounce()) };
-            f.squeeze(by, on)?;
+            f.squeeze(if at.is_some() { k } else { 0.0 }, cx.motion.feedback())?;
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
@@ -631,11 +641,7 @@ impl Page {
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
+        let near = |f: &Frame, r: Rect| spring.filter(|_| f.at().is_some_and(|a| neighbours(a, r)));
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -716,6 +722,10 @@ impl Page {
         }
     }
 
+    pub fn scroll_offset(&self) -> f32 {
+        self.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
+
     fn leave(&self, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         fade(&self.above, None, 0.0, time, Duration::ZERO)
@@ -748,7 +758,7 @@ pub struct Surface {
 
 impl Surface {
     /// `anchor`: the point that stays while the glass grows.
-    pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
+    pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32), scroll: f32) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
         if matches!(what, What::Menu(_)) {
             glass.over()?;
@@ -757,7 +767,7 @@ impl Surface {
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
-        s.page.paint(cx, &s.glass, what, r)?;
+        s.page.paint(cx, &s.glass, what, r, scroll)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
@@ -768,38 +778,41 @@ impl Surface {
         let key = views::key(cx.st, what);
         let same = self.key == key && (self.what == *what || views::flows(&self.what, what));
         let other = self.what != *what;
+        let in_place = matches!(what, What::Settings(_) | What::Home | What::Quick(_) | What::Start | What::Clips | What::Welcome(_) | What::Update)
+            && std::mem::discriminant(&self.what) == std::mem::discriminant(what);
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
-        if !same {
+        if !same && in_place {
+            // Keep the chrome and selection in place. A new section starts at the top.
+            if let Some(body) = self.page.body.take() {
+                self.page.drop_part(&body.clip);
+            }
+            self.page.focus(cx, what, None)?;
+            self.page.paint(cx, &self.glass, what, r, 0.0)?;
+            if let Some(body) = &self.page.body {
+                fade(&body.clip, Some(0.86), 1.0, cx.motion.content_out(), Duration::ZERO)?;
+            }
             self.key = key;
-            let ring = self.page.ring.as_ref().and_then(|f| f.at());
+        } else if !same {
+            self.key = key;
+            for (p, _) in self.old.drain(..) {
+                p.remove(&self.glass);
+            }
             let mut next = Page::new(cx, &self.glass)?;
-            // The selection frame crosses over from the old page.
-            if let Some(at) = ring {
-                let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
-                f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
-                next.root.Children()?.InsertAtTop(&f.visual)?;
-                next.size = px(r, cx.scale);
-                self.glass.pin(&next.root, next.size.w, next.size.h)?;
-                self.glass.pin(&next.above, next.size.w, next.size.h)?;
-                next.ring = Some(f);
-            }
-            next.paint(cx, &self.glass, what, r)?;
-            let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
-            if !into.is_zero() {
-                let (ax, ay) = self.glass.anchor();
-                for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
-                    v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
-                }
-            }
+            next.paint(cx, &self.glass, what, r, 0.0)?;
+            let time = cx.motion.content_out();
             let was = std::mem::replace(&mut self.page, next);
-            was.leave(out)?;
-            self.old.push((was, Instant::now() + out));
+            if time.is_zero() {
+                was.remove(&self.glass);
+            } else {
+                for v in [&self.page.root, &self.page.above] {
+                    fade(v, Some(0.0), 1.0, time, Duration::ZERO)?;
+                }
+                was.leave(time)?;
+                self.old.push((was, Instant::now() + time));
+            }
         } else if sized || other || dirty & views::topics(what) != 0 {
-            self.page.paint(cx, &self.glass, what, r)?;
+            self.page.paint(cx, &self.glass, what, r, 0.0)?;
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
@@ -811,7 +824,7 @@ impl Surface {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
-        next.paint(cx, &self.glass, &self.what, self.rect)?;
+        next.paint(cx, &self.glass, &self.what, self.rect, self.page.scroll_offset())?;
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
@@ -831,4 +844,97 @@ impl Surface {
         let b = self.page.tick(now);
         self.old.iter().map(|o| o.1).chain(a).chain(b).min()
     }
+}
+
+#[test]
+fn wide_highlights_only_slide_one_row() {
+    let row = rect(10.0, 10.0, 580.0, 38.0);
+    assert!(neighbours(row, row.offset(0.0, 40.0)));
+    assert!(!neighbours(row, row.offset(0.0, 80.0)));
+    assert!(!neighbours(row, row.offset(0.0, 400.0)));
+    let day = rect(0.0, 0.0, 36.0, 32.0);
+    assert!(neighbours(day, day.offset(40.0, 0.0)));
+    assert!(!neighbours(day, day.offset(40.0, 40.0)));
+}
+
+#[test]
+#[ignore = "uses the Windows compositor, run separately with a fresh empty SMOOTH_HOME"]
+fn settings_changes_keep_the_page_steady() -> Result<()> {
+    use crate::app::{trial_app, App, Tick};
+    use crate::overlay::Slot;
+    use crate::state::{Act, Page as Section, Quick};
+    use crate::views::topic;
+    use crate::win;
+    use smooth_core::config::{Island, MotionSpeed};
+
+    let (_queue, mut a) = trial_app()?;
+    let monitor = a.screens[0].m.id;
+    a.motion = Motion::default();
+    a.st.cfg.bar.order = vec![Island::Status, Island::Pill];
+    let draw = |a: &mut App| a.screens[0].refresh(&a.st, a.motion, &a.shown, topic::ALL);
+    let slot = Slot::Sheet;
+    let settings = What::Settings(Section::Bar);
+    a.open(settings.clone(), Some(monitor), None);
+    draw(&mut a)?;
+    let root = a.screens[0].surface(slot).unwrap().page.root.clone();
+    for tab in Section::ALL.into_iter().chain([Section::Bar]) {
+        let screen = &a.screens[0];
+        let r = screen
+            .surface(slot)
+            .unwrap()
+            .page
+            .order()
+            .into_iter()
+            .find_map(|p| {
+                let (spot, r) = screen.spot(slot, p)?;
+                matches!(spot.act, Act::Open(What::Settings(next)) if next == tab).then_some(r)
+            })
+            .unwrap();
+        let (h, x, y) = (screen.input, (r.cx() * screen.scale).round() as i32, (r.cy() * screen.scale).round() as i32);
+        a.input(win::Ev::Press(h, win::Button::Left, x, y));
+        a.input(win::Ev::Release(h, win::Button::Left, x, y));
+        draw(&mut a)?;
+        let s = a.screens[0].surface(slot).unwrap();
+        assert_eq!(s.what, What::Settings(tab));
+        assert!(s.page.gone.is_empty());
+        assert_eq!(s.page.root, root);
+        assert!(s.old.is_empty());
+        assert_eq!(s.page.scroll_offset(), 0.0);
+        assert_eq!(s.page.root.Scale()?.X, 1.0);
+        assert_eq!(s.page.root.Opacity()?, 1.0);
+    }
+    assert!(a.screens[0].with(&a.st, a.motion, slot, |cx, s| s.page.scroll(cx, &settings, 120.0)).unwrap()?);
+    let offset = a.screens[0].surface(slot).unwrap().page.scroll_offset();
+    assert!(offset > 0.0);
+    a.set(|c| c.look.speed = MotionSpeed::Snappy);
+    assert!(!a.waiting(Tick::Restyle));
+    draw(&mut a)?;
+    assert_eq!(a.screens[0].surface(slot).unwrap().page.root, root);
+    a.set(|c| c.look.accent = "#3060ff".into());
+    assert!(a.waiting(Tick::Restyle));
+    a.cancel(Tick::Restyle);
+    a.restyle();
+    draw(&mut a)?;
+    assert_eq!(a.screens[0].surface(slot).unwrap().page.scroll_offset(), offset);
+    a.set(|c| c.bar.edge = if c.bar.edge == Edge::Bottom { Edge::Top } else { Edge::Bottom });
+    win::visible(a.screens[0].input, false);
+    win::visible(a.screens[0].show, false);
+    draw(&mut a)?;
+    assert_eq!(a.screens[0].surface(slot).unwrap().page.scroll_offset(), offset);
+    assert!(a.screens[0].restore_scroll.is_none());
+    a.motion.reduced = true;
+    let status = Slot::Bar(Island::Status);
+    a.open(What::Quick(Quick::Main), Some(monitor), None);
+    draw(&mut a)?;
+    let quick = a.screens[0].surface(status).unwrap().page.root.clone();
+    for tab in [Quick::Power, Quick::Main] {
+        a.open(What::Quick(tab), Some(monitor), None);
+        draw(&mut a)?;
+        let s = a.screens[0].surface(status).unwrap();
+        assert_eq!(s.page.root, quick);
+        assert!(s.old.is_empty());
+    }
+    a.screens.clear();
+    win::destroy(a.link_host());
+    Ok(())
 }

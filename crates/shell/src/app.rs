@@ -56,6 +56,8 @@ pub enum Tick {
     /// What is being dragged hangs straight again.
     Level,
     Reveal,
+    EdgeCheck,
+    SnipDismiss,
     /// Is the window on the pointer still wanted there?
     Haul,
     /// Icons of what is being started hop again.
@@ -67,6 +69,7 @@ pub enum Tick {
     WifiResults,
     Weather,
     Calendars,
+    CalendarPage,
     Github,
     Limits,
     Agents,
@@ -80,6 +83,9 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// Check whether the other process is still tracking its tray menu.
+    TrayMenu,
+    LateTrayMenu,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -108,6 +114,336 @@ struct Passing {
     before: isize,
     /// The windows that were open then.
     known: Vec<isize>,
+}
+
+pub struct TrayMenu {
+    owner: u32,
+    icon: (isize, u32),
+    watch: tray::MenuWatch,
+    lifetime: MenuLifetime,
+    popup: Option<tray::Popup>,
+    shortcut: Option<win::MenuCopyKey>,
+}
+
+impl TrayMenu {
+    fn new(owner: u32, icon: &tray::Icon) -> Self {
+        let mut lifetime = MenuLifetime::new(Instant::now());
+        if wins::is_shell(owner) {
+            // Explorer can take several seconds to enumerate removable drives.
+            lifetime.timeout = Duration::from_secs(10);
+        }
+        Self { owner, icon: (icon.hwnd, icon.uid), watch: tray::MenuWatch::new(owner, icon.hwnd), lifetime, popup: None, shortcut: None }
+    }
+
+    fn has_focus(&self) -> bool {
+        let pid = wins::pid(util::hwnd(wins::foreground()));
+        pid == self.owner || pid == std::process::id()
+    }
+}
+
+/// App menus may appear asynchronously and briefly disappear while switching
+/// submenus. Never take the keyboard back just because a timer elapsed.
+struct MenuLifetime {
+    started: Instant,
+    timeout: Duration,
+    last_open: Option<Instant>,
+}
+
+impl MenuLifetime {
+    fn new(started: Instant) -> Self {
+        Self { started, timeout: Duration::from_millis(1500), last_open: None }
+    }
+
+    fn waiting(&mut self, open: bool, now: Instant) -> bool {
+        if open {
+            self.last_open = Some(now);
+        }
+        match self.last_open {
+            Some(last) => now.duration_since(last) < Duration::from_millis(150),
+            None => now.duration_since(self.started) < self.timeout,
+        }
+    }
+}
+
+#[test]
+fn delayed_tray_menus_survive_submenu_changes_and_end_cleanly() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut menu = MenuLifetime::new(start);
+    assert!(menu.waiting(false, at(450)));
+    assert!(menu.waiting(true, at(650)));
+    assert!(menu.waiting(true, at(6000)));
+    assert!(menu.waiting(false, at(6080)));
+    assert!(menu.waiting(true, at(6100)));
+    assert!(!menu.waiting(false, at(6260)));
+    assert!(!MenuLifetime::new(start).waiting(false, at(1600)));
+    let mut usb = MenuLifetime { timeout: Duration::from_secs(10), ..MenuLifetime::new(start) };
+    assert!(usb.waiting(false, at(5300)));
+    assert!(usb.waiting(true, at(5900)));
+    assert!(!usb.waiting(false, at(6100)));
+}
+
+#[cfg(test)]
+pub(crate) fn trial_app() -> Result<(windows::System::DispatcherQueueController, App)> {
+    assert!(std::env::var_os("SMOOTH_HOME").is_some() && util::data_dir().read_dir().unwrap().next().is_none());
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
+    let a = App::new(Run { trial: true, hands_off: true, screens: 1, ..Default::default() })?;
+    win::visible(a.screens[0].input, false);
+    win::visible(a.screens[0].show, false);
+    Ok((queue, a))
+}
+
+#[test]
+#[ignore = "uses the Windows compositor, run separately with a fresh empty SMOOTH_HOME"]
+fn calendar_plus_saves_the_selected_date() -> Result<()> {
+    use crate::win::Button;
+    use smooth_core::date::Date;
+    use smooth_core::store::OwnEvent;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
+    let (_queue, mut a) = trial_app()?;
+    let h = a.screens[0].input;
+    let monitor = a.screens[0].m.id;
+    a.st.cfg.bar.order = vec![Island::Pill];
+    a.open(What::Home, Some(monitor), None);
+    let today = Date::new(2026, 12, 30);
+    a.st.day = today;
+    a.st.now = today.at(9 * 60);
+    a.st.tab = Tab::Todo;
+    let click = |a: &mut App, want: &dyn Fn(&Act) -> bool| -> Result<()> {
+        let s = &mut a.screens[0];
+        s.refresh(&a.st, a.motion, &a.shown, topic::ALL)?;
+        let slot = Slot::Bar(Island::Pill);
+        let r = s
+            .surface(slot)
+            .unwrap()
+            .page
+            .order()
+            .into_iter()
+            .find_map(|p| {
+                let (spot, r) = s.spot(slot, p)?;
+                want(&spot.act).then_some(r)
+            })
+            .expect("missing calendar control");
+        let (x, y) = ((r.cx() * s.scale).round() as i32, (r.cy() * s.scale).round() as i32);
+        a.input(Ev::Press(h, Button::Left, x, y));
+        a.input(Ev::Release(h, Button::Left, x, y));
+        Ok(())
+    };
+    let type_text = |a: &mut App, text: &str| {
+        for c in text.chars() {
+            a.input(Ev::Char(c));
+        }
+    };
+    click(&mut a, &|act| matches!(act, Act::Field(Field::Agenda)))?;
+    type_text(&mut a, "Lunch 13:00");
+    click(&mut a, &|act| matches!(act, Act::Day(d) if *d == today.add(1)))?;
+    click(&mut a, &|act| matches!(act, Act::Submit(Field::Agenda)))?;
+    assert_eq!(a.st.own, [OwnEvent { title: "Lunch".into(), start: today.add(1).at(780) }]);
+    assert!(a.st.draft(Field::Agenda).is_empty());
+    a.input(Ev::Key(VK_RETURN.0));
+    assert_eq!(a.st.own.len(), 1);
+    type_text(&mut a, "Walk today");
+    a.input(Ev::Key(VK_RETURN.0));
+    assert_eq!(a.st.day, today);
+    assert_eq!(a.st.own[1].start, today.at(0));
+    click(&mut a, &|act| matches!(act, Act::Field(Field::Todo)))?;
+    type_text(&mut a, "Read");
+    click(&mut a, &|act| matches!(act, Act::Submit(Field::Todo)))?;
+    a.save();
+    let saved: Vec<OwnEvent> = store::load(&file("events.json"));
+    assert_eq!(saved, a.st.own);
+    assert_eq!(store::load::<Vec<smooth_core::store::Todo>>(&file("todos.json"))[0].text, "Read");
+    let yesterday = today.add(-1);
+    click(&mut a, &|act| matches!(act, Act::Day(d) if *d == yesterday))?;
+    assert_eq!(a.st.day, yesterday);
+    assert!(a.st.agenda(yesterday).is_empty());
+    click(&mut a, &|act| matches!(act, Act::Day(d) if *d == today))?;
+    a.st.own.push(OwnEvent { title: "History".into(), start: yesterday.at(0) });
+    click(&mut a, &|act| matches!(act, Act::Field(Field::Agenda)))?;
+    type_text(&mut a, "Draft");
+    click(&mut a, &|act| matches!(act, Act::Day(d) if *d == yesterday))?;
+    a.submit(Field::Agenda);
+    assert_eq!(a.st.day, yesterday);
+    assert_eq!(a.st.own.len(), 3);
+    assert_eq!(a.st.draft(Field::Agenda), "Draft");
+    click(&mut a, &|act| matches!(act, Act::Day(d) if *d == yesterday.add(-7)))?;
+    assert_eq!(a.st.day, yesterday.add(-7));
+    click(&mut a, &|act| matches!(act, Act::Month))?;
+    let previous = a.st.day.add_months(-1);
+    click(&mut a, &|act| matches!(act, Act::Day(d) if *d == previous))?;
+    assert_eq!(a.st.day, previous);
+
+    // A busy day from a previous year must survive startup cleanup and a save.
+    let old = Date::new(2025, 3, 11);
+    a.st.own.extend((0..24).map(|i| OwnEvent { title: format!("Visit {i}"), start: old.at(i * 60) }));
+    a.tidy();
+    a.unsaved.own = true;
+    a.save();
+    a.st.own = store::load(&file("events.json"));
+    a.act(Act::Day(old), a.keyboard());
+    assert_eq!(a.st.agenda(old).len(), 24);
+    let s = &mut a.screens[0];
+    s.refresh(&a.st, a.motion, &a.shown, topic::ALL)?;
+    let slot = Slot::Bar(Island::Pill);
+    let page = &s.surface(slot).unwrap().page;
+    let buttons: Vec<_> = page.order().into_iter().filter(|p| page.spot(*p).is_some_and(|s| matches!(s.act, Act::EventDelete(_)))).collect();
+    assert_eq!(buttons.len(), 24);
+    let last = *buttons.last().unwrap();
+    let row = page.place(last).unwrap();
+    let first_y = page.place(buttons[0]).unwrap().y;
+    assert!(s.with(&a.st, a.motion, slot, |cx, surface| surface.page.scroll(cx, &What::Home, row.y - first_y)).unwrap()?);
+    let page = &s.surface(slot).unwrap().page;
+    let row = page.place(last).unwrap();
+    assert!(page.in_view(row));
+    assert_eq!(page.hit(row.cx(), row.cy()), Some(last));
+    assert!(page.order().iter().all(|p| !matches!(page.spot(*p).unwrap().act, Act::Submit(Field::Agenda) | Act::Field(Field::Agenda))));
+    a.screens.clear();
+    win::destroy(a.host);
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses the Windows compositor, run with a fresh empty SMOOTH_HOME"]
+fn menu_clicks_keep_the_card_and_retarget_one_surface() -> Result<()> {
+    use crate::win::Button;
+    use smooth_core::feeds::{Sky, Weather};
+    use smooth_core::tasks::Task;
+
+    let (_queue, mut a) = trial_app()?;
+    let h = a.screens[0].input;
+    let monitor = a.screens[0].m.id;
+    let scale = a.screens[0].scale;
+    a.motion = Motion::default();
+    a.st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Cpu];
+    a.st.tasks.clear();
+    let draw = |a: &mut App| a.screens[0].refresh(&a.st, a.motion, &a.shown, topic::ALL);
+    let click = |a: &mut App, button, r: Rect| {
+        let (x, y) = ((r.cx() * scale).round() as i32, (r.cy() * scale).round() as i32);
+        a.input(Ev::Press(h, button, x, y));
+        a.input(Ev::Release(h, button, x, y));
+    };
+    let find = |a: &App, island, matches: &dyn Fn(&Act) -> bool| {
+        let slot = Slot::Bar(island);
+        a.screens[0]
+            .surface(slot)
+            .unwrap()
+            .page
+            .order()
+            .into_iter()
+            .find_map(|p| {
+                let (spot, r) = a.screens[0].spot(slot, p)?;
+                matches(&spot.act).then_some(r)
+            })
+            .unwrap()
+    };
+    let control = |a: &App, island, want: &What| find(a, island, &|act| matches!(act, Act::Toggle(w) if w == want));
+    let popup = || TrayMenu { owner: std::process::id(), icon: (h, 1), watch: tray::MenuWatch::new(std::process::id(), h), lifetime: MenuLifetime::new(Instant::now()), popup: None, shortcut: None };
+    a.open(What::Quick(Quick::Main), Some(monitor), None);
+    draw(&mut a)?;
+    let power = find(&a, Island::Status, &|act| matches!(act, Act::Open(What::Quick(Quick::Power))));
+    a.tray_menu = Some(popup());
+    click(&mut a, Button::Left, power);
+    assert!(a.tray_menu.is_none());
+    assert_eq!(a.panel(), Some(&What::Quick(Quick::Main)));
+    a.tray_menu = Some(popup());
+    click(&mut a, Button::Left, rect(0.0, 0.0, 2.0, 2.0));
+    assert!(a.tray_menu.is_none() && a.panel().is_none());
+    a.st.weather = Some(Weather { temp: 18.0, feels: 18.0, wind: 0.0, humidity: 50.0, sky: Sky::Clear, day: true, hours: vec![], days: vec![] });
+    let mut missed = vec![];
+    for (island, want) in [
+        (Island::Apps, What::Start),
+        (Island::Status, What::Quick(Quick::Main)),
+        (Island::Status, What::Home),
+        (Island::Status, What::Weather),
+        (Island::Pill, What::Home),
+        (Island::Cpu, What::Widget(Island::Cpu)),
+    ] {
+        draw(&mut a)?;
+        let origin = control(&a, Island::Status, &What::Home);
+        click(&mut a, Button::Right, origin);
+        draw(&mut a)?;
+        assert_eq!(a.shown.menu.as_ref().map(|m| &m.what), Some(&What::Menu(Menu::Bar)));
+        let target = control(&a, island, &want);
+        click(&mut a, Button::Left, target);
+        if a.shown.menu.is_some() || a.panel() != Some(&want) {
+            missed.push((island, want));
+        }
+        a.close(false);
+    }
+    a.open(What::Quick(Quick::Main), Some(monitor), None);
+    draw(&mut a)?;
+    a.tray_menu = Some(popup());
+    let start = control(&a, Island::Apps, &What::Start);
+    click(&mut a, Button::Left, start);
+    let tray_to_start = a.tray_menu.is_none() && a.panel() == Some(&What::Start);
+    a.close(false);
+    // A button that does not open another panel must still dismiss Quick.
+    a.st.timer = Some(Timer { total: 60, ends: Instant::now() + Duration::from_secs(60), paused: None, focus: false });
+    a.open(What::Quick(Quick::Main), Some(monitor), None);
+    draw(&mut a)?;
+    a.tray_menu = Some(popup());
+    let pause = find(&a, Island::Pill, &|act| matches!(act, Act::TimerPause));
+    click(&mut a, Button::Left, pause);
+    let paused = a.st.timer.take().unwrap().paused.is_some() && a.panel().is_none();
+    a.st.tasks = ["Alpha", "Beta"].map(|id| Task { id: id.into(), windows: vec![], pinned: true }).into();
+    draw(&mut a)?;
+    let slot = Slot::Bar(Island::Apps);
+    let apps: Vec<_> = a.screens[0]
+        .surface(slot)
+        .unwrap()
+        .page
+        .order()
+        .into_iter()
+        .filter_map(|p| {
+            let (spot, r) = a.screens[0].spot(slot, p)?;
+            matches!(spot.act, Act::App(_)).then_some(r)
+        })
+        .collect();
+    assert_eq!(apps.len(), 2);
+    click(&mut a, Button::Right, apps[0]);
+    draw(&mut a)?;
+    let menu = a.screens[0].surface(Slot::Menu).unwrap();
+    assert_eq!(menu.what, What::Menu(Menu::App("Alpha".into())));
+    let root = menu.glass.root.clone();
+    let first = menu.rect.x;
+    click(&mut a, Button::Right, apps[1]);
+    draw(&mut a)?;
+    let menu = a.screens[0].surface(Slot::Menu).unwrap();
+    assert_eq!(menu.what, What::Menu(Menu::App("Beta".into())));
+    assert_eq!(menu.glass.root, root);
+    assert_ne!(menu.rect.x, first);
+    assert!(!menu.glass.settled(Instant::now()));
+    a.motion.reduced = true;
+    click(&mut a, Button::Right, apps[0]);
+    draw(&mut a)?;
+    let menu = a.screens[0].surface(Slot::Menu).unwrap();
+    assert_eq!(menu.what, What::Menu(Menu::App("Alpha".into())));
+    assert!(menu.glass.settled(Instant::now()));
+    // Give Beta our own test window. A single click should dismiss Alpha's
+    // menu and reach Beta's normal minimize action without launching anything.
+    let target = a.screens[0].show;
+    a.st.tasks[1].windows.push(target);
+    a.st.active = target;
+    draw(&mut a)?;
+    click(&mut a, Button::Left, apps[1]);
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, Some(util::hwnd(target)), 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    }
+    let minimized = unsafe { IsIconic(util::hwnd(target)) }.as_bool();
+    a.screens.clear();
+    win::destroy(a.host);
+    assert!(a.shown.menu.is_none());
+    assert!(minimized, "the menu swallowed the first left-click on Beta");
+    assert!(missed.is_empty(), "first clicks lost after the taskbar menu: {missed:?}");
+    assert!(tray_to_start, "the tray menu swallowed the first click on Start");
+    assert!(paused, "the taskbar timer should pause and dismiss Quick");
+    Ok(())
 }
 
 pub struct Services {
@@ -201,9 +537,12 @@ pub struct App {
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
+    pub tray_menu: Option<TrayMenu>,
+    late_tray: Option<TrayMenu>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    pub recent_windows: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -216,6 +555,7 @@ pub struct App {
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     apps_at: Option<Instant>,
+    calendar_revision: u64,
     /// About updates, from one run to the next.
     memory: Memory,
     /// The pins the order of the apps was made for.
@@ -295,8 +635,11 @@ impl App {
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
+            tray_menu: None,
+            late_tray: None,
             starting: vec![],
             switch_all: vec![],
+            recent_windows: vec![],
             pasting: None,
             flight: None,
             shot_at: None,
@@ -304,6 +647,7 @@ impl App {
             taking: None,
             reveal: false,
             apps_at: None,
+            calendar_revision: 0,
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
@@ -574,10 +918,25 @@ impl App {
                     self.close(false);
                 }
             }
-            Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.depth(s).is_some_and(|d| d <= 3)) {
+            Tick::Reveal | Tick::EdgeCheck => {
+                if !self.watch_edge() {
+                    return;
+                }
+                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.depth(s).is_some_and(|d| d <= s.edge_pixels())) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
+                }
+                // A topmost resize border can eat WM_MOUSEMOVE. Back off on idle desktops.
+                if self.watch_edge() {
+                    self.after(Tick::EdgeCheck, if util::idle_seconds() >= 3 { 250 } else { 90 });
+                }
+            }
+            Tick::SnipDismiss => {
+                if self.tray_menu.is_some() {
+                    self.check_tray_menu();
+                }
+                if self.shown.menu.is_some() && !self.screens.iter().any(|s| s.input == wins::foreground()) {
+                    self.close(false);
                 }
             }
             Tick::Hop => self.hop(),
@@ -623,8 +982,20 @@ impl App {
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
-                    jobs::calendars(&self.link, urls);
+                    jobs::calendars(&self.link, urls, self.calendar_revision, None);
                     self.after(Tick::Calendars, 30 * 60_000);
+                }
+            }
+            Tick::CalendarPage => {
+                let day = self.st.day;
+                let feeds = &self.st.cfg.feeds.calendars;
+                let range = jobs::calendar_window(self.st.today());
+                if !feeds.is_empty()
+                    && self.panel() == Some(&What::Home)
+                    && (day.add(-42) < range.start || day.add(42) >= range.end)
+                    && self.st.calendar_page.as_ref().is_none_or(|(year, _)| *year != day.y)
+                {
+                    jobs::calendars(&self.link, feeds.clone(), self.calendar_revision, Some(day.y));
                 }
             }
             Tick::Github => {
@@ -668,6 +1039,16 @@ impl App {
                 }
             }
             Tick::TrayClick => self.tray_click = None,
+            Tick::TrayMenu => self.check_tray_menu(),
+            Tick::LateTrayMenu => {
+                if let Some(mut menu) = self.late_tray.take() {
+                    if menu.watch.dismiss_late_native() || !menu.lifetime.waiting(false, Instant::now()) {
+                        return;
+                    }
+                    self.late_tray = Some(menu);
+                    self.after(Tick::LateTrayMenu, 100);
+                }
+            }
         }
     }
 
@@ -681,13 +1062,25 @@ impl App {
                 }
                 self.active = on;
                 // Clicking anywhere else closes what is open.
-                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
+                if !on && (self.shown.menu.is_some() || self.tray_menu.is_some()) && keys::since_snip() == Some(0) {
+                    // Snipping Tool takes focus before it freezes the desktop.
+                    self.later(Tick::SnipDismiss, 1800);
+                } else if !on && self.tray_menu.is_some() {
+                    // The tray app needs the foreground to track its context menu.
+                    self.after(Tick::TrayMenu, 60);
+                } else if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
                     self.close(false);
                 } else if !on {
                     self.close_menu();
                 }
             }
             Ev::Shell(code, h) => self.shell(code, h),
+            Ev::CopyTrayMenu => {
+                if let Some(menu) = self.tray_menu.as_ref().filter(|m| m.shortcut.is_some() && !self.run.hands_off && m.has_focus()) {
+                    let copied = menu.popup.and_then(tray::Popup::image).is_some_and(|p| os::clipboard::write(self.link_host(), &os::clipboard::Clip::Image(p)));
+                    self.say(if copied { tr("Copied") } else { tr("Could not copy menu") }, "");
+                }
+            }
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
                     let _ = self.to.clips.send(());
@@ -752,6 +1145,101 @@ impl App {
         }
     }
 
+    pub fn begin_tray_menu(&mut self, i: usize) -> bool {
+        self.dismiss_tray_menu();
+        let Some(icon) = self.st.tray.get(i) else { return false };
+        let owner = tray::owner_pid(icon);
+        if owner == 0 {
+            return false;
+        }
+        if self.late_tray.as_ref().is_some_and(|menu| menu.owner == owner && menu.icon == (icon.hwnd, icon.uid)) {
+            // A second press while Explorer is busy reuses the outstanding request.
+            self.tray_menu = self.late_tray.take();
+            self.cancel(Tick::LateTrayMenu);
+            self.after(Tick::TrayMenu, 30);
+            return false;
+        }
+        self.tray_menu = Some(TrayMenu::new(owner, icon));
+        self.later(Tick::TrayMenu, 30);
+        true
+    }
+
+    pub fn dismiss_tray_menu(&mut self) -> bool {
+        let Some(menu) = self.tray_menu.take() else { return false };
+        self.cancel(Tick::TrayMenu);
+        self.cancel(Tick::SnipDismiss);
+        if menu.lifetime.last_open.is_none() && wins::is_shell(menu.owner) && menu.watch.state() == tray::MenuState::Other {
+            self.late_tray = Some(menu);
+            self.later(Tick::LateTrayMenu, 60);
+        } else {
+            menu.watch.dismiss();
+        }
+        true
+    }
+
+    fn quick_under_pointer(&self) -> Option<isize> {
+        let panel = self.shown.panel.as_ref()?;
+        let s = self.screen(panel.monitor)?;
+        let (x, y) = self.pointer();
+        let (x, y) = s.point(x - s.m.x, y - s.m.y);
+        let (slot, _) = s.hit(&self.st, x, y)?;
+        panel.quick_hit(s.m.id, Some(slot)).then_some(s.input)
+    }
+
+    fn check_tray_menu(&mut self) {
+        let Some(menu) = self.tray_menu.as_mut() else { return };
+        if !menu.has_focus() && wins::foreground() != 0 && keys::since_snip() != Some(0) {
+            self.close(false);
+            return;
+        }
+        let state = menu.watch.state();
+        let popup = match state {
+            tray::MenuState::Open(p) => p,
+            _ => None,
+        };
+        if menu.popup != popup {
+            menu.popup = popup;
+            if let Some(popup) = popup.filter(|_| !self.run.hands_off) {
+                popup.style(&self.st.pal);
+            }
+        }
+        if popup.is_none() || self.run.hands_off || !menu.has_focus() {
+            menu.shortcut = None;
+        } else if menu.shortcut.is_none() {
+            menu.shortcut = win::MenuCopyKey::register(self.host);
+        }
+        if menu.lifetime.waiting(matches!(state, tray::MenuState::Open(_)), Instant::now()) {
+            self.after(Tick::TrayMenu, 70);
+            return;
+        }
+        // The app already owned focus, so we may never receive WM_ACTIVATE
+        // when Snipping Tool takes it. Leave Quick in the frozen frame too.
+        if keys::since_snip() == Some(0) {
+            self.after(Tick::SnipDismiss, 1800);
+            return;
+        }
+        let was_open = menu.lifetime.last_open.is_some();
+        self.tray_menu = None;
+        // Native menus can consume the dismissal click before our input
+        // window sees it. Keep Quick only on its own monitor and never take
+        // focus back from a visible window opened by a menu command.
+        let front = wins::foreground();
+        if let Some(input) = self.quick_under_pointer().filter(|_| was_open) {
+            if front == input {
+                return;
+            }
+            if front != 0 && !self.run.hands_off && !unsafe { IsWindowVisible(util::hwnd(front)) }.as_bool() {
+                win::focus(input);
+                if wins::foreground() == input {
+                    return;
+                }
+            }
+        }
+        if was_open || !self.screens.iter().any(|s| s.input == front) {
+            self.close(true);
+        }
+    }
+
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
@@ -769,8 +1257,10 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
-            for s in &self.screens {
-                s.raise();
+            if self.tray_menu.is_none() && !self.waiting(Tick::SnipDismiss) {
+                for s in &self.screens {
+                    s.raise();
+                }
             }
         }
         self.after(Tick::Windows, 40);
@@ -836,6 +1326,10 @@ impl App {
             return;
         }
         if self.st.active != h {
+            if self.st.owner.contains_key(&h) {
+                self.recent_windows.retain(|&w| w != h);
+                self.recent_windows.insert(0, h);
+            }
             self.screen_time();
             self.st.active = h;
             self.st.attention.remove(&h);
@@ -985,8 +1479,21 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
-                st.events = v;
+            Msg::Events(revision, year, v) => {
+                if revision != self.calendar_revision {
+                    return;
+                }
+                if let Some(year) = year {
+                    if year != st.day.y {
+                        return;
+                    }
+                    st.calendar_page = Some((year, v));
+                } else {
+                    self.calendar_revision += 1;
+                    st.events = v;
+                    st.calendar_page = None;
+                    self.later(Tick::CalendarPage, 0);
+                }
                 self.dirty |= topic::AGENDA;
             }
             Msg::Github(v) => {
@@ -1248,6 +1755,7 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        self.recent_windows.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
         if let Some(p) = &self.passing {
@@ -1304,6 +1812,10 @@ impl App {
         self.covered = covered;
         self.aside();
     }
+    fn watch_edge(&self) -> bool {
+        self.visible && !self.game && !self.run.hands_off && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id))
+    }
+
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
@@ -1343,6 +1855,11 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+        if self.watch_edge() {
+            self.after(Tick::EdgeCheck, 120);
+        } else {
+            self.cancel(Tick::EdgeCheck);
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -1418,6 +1935,10 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        self.dismiss_tray_menu();
+        if what != What::Switcher && (self.panel() == Some(&What::Switcher) || self.waiting(Tick::Switcher)) {
+            self.cancel_switch();
+        }
         if what != What::Quick(Quick::Wifi) {
             self.forget_password();
         }
@@ -1486,8 +2007,8 @@ impl App {
             }
             What::Clips => self.open_clips(),
             What::Home => {
-                self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                self.st.day = self.st.today();
             }
             What::Quick(q) => {
                 self.st.mode = power::mode();
@@ -1528,9 +2049,13 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.dismiss_tray_menu();
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Switcher && !self.switch_all.is_empty() {
+            self.cancel_switch();
+        }
         self.commit_field();
         self.set_field(None);
         self.forget_password();
@@ -1559,12 +2084,14 @@ impl App {
         self.st.drafts.remove(&Field::WifiPassword);
     }
     pub fn close_menu(&mut self) {
+        self.cancel(Tick::SnipDismiss);
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.dirty |= topic::VIEW;
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.cancel(Tick::SnipDismiss);
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
@@ -1829,11 +2356,29 @@ impl App {
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }
-            self.after(Tick::Restyle, 25);
+            // Motion preferences apply to the next interaction without replacing
+            // the surfaces under the pointer.
+            if was.look.theme != now.look.theme
+                || was.look.accent != now.look.accent
+                || was.look.glass != now.look.glass
+                || was.look.font != now.look.font
+                || was.general.language != now.general.language
+            {
+                // Paint the new text and its backdrop in the same frame.
+                self.after(Tick::Restyle, 0);
+            } else if was.look.tint != now.look.tint {
+                // Coalesce the stream of updates from the tint slider.
+                self.after(Tick::Restyle, 25);
+            }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
+            let scroll = open.as_ref().and_then(|p| self.screen(p.monitor)?.surface(Slot::Sheet)).map_or(0.0, |s| s.page.scroll_offset());
             self.start_over();
+            // A layout preview should not replay the startup animation.
+            for screen in &mut self.screens {
+                screen.restore_scroll = Some(scroll);
+            }
             // Stay in the settings while trying things out.
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
@@ -1853,7 +2398,9 @@ impl App {
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
+            self.calendar_revision += 1;
             self.st.events.clear();
+            self.st.calendar_page = None;
             self.later(Tick::Calendars, 0);
         }
         if was.alerts.agents != now.alerts.agents {

@@ -355,18 +355,13 @@ impl Glass {
         x.SetReferenceParameter(h!("g"), &self.props)?;
         v.StartAnimation(h!("CenterPoint"), &x)
     }
-    pub fn anchor(&self) -> (f32, f32) {
-        self.anchor.get()
-    }
-    /// Fade and scale in from the point nearest its owner.
-    pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
+    /// Fade in at the final size so text and hit targets stay aligned.
+    pub fn pop_in(&self, time: Duration) -> Result<()> {
         self.show()?;
         if time.is_zero() {
             return Ok(());
         }
-        self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
-        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)
     }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
@@ -374,8 +369,7 @@ impl Glass {
         }
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        fade(&self.root, None, 0.0, time, Duration::ZERO)
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {

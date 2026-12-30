@@ -11,6 +11,9 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+const MIN_LIST: f32 = 120.0;
+const ENTRY: f32 = 40.0;
+const GAP: f32 = 8.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -29,36 +32,52 @@ fn weeks(st: &State) -> usize {
     let start = first.week_start(st.cfg.general.week_starts_monday);
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
-fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
-    } else {
-        n.min(4) as f32 * 40.0
+struct Layout {
+    height: f32,
+    list: f32,
+    calendar: f32,
+    scroll: Option<f32>,
+    scroll_calendar: bool,
+}
+
+fn list_content(st: &State, t: Tab) -> f32 {
+    rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 0.0 } else { 34.0 }
+}
+
+fn layout(st: &State, ctx: Ctx) -> Layout {
+    let h = &st.cfg.home;
+    let on = tab(st);
+    let fixed = 2.0 * PAD + 50.0 + 12.0 + if h.calendar { ENTRY + GAP } else { 0.0 };
+    let calendar = if h.calendar { 34.0 + 22.0 + weeks(st) as f32 * 40.0 + GAP + st.event_count(st.day).max(1) as f32 * 40.0 } else { 0.0 };
+    let media = if h.media && st.track.is_some() { 116.0 + 10.0 } else { 0.0 };
+    let timer = if h.timer { 52.0 + 10.0 } else { 0.0 };
+    let top = media + timer + if on.is_some() { 36.0 + 10.0 + 10.0 } else { 0.0 };
+    let wanted = fixed + calendar + top + if on.is_some() { LIST } else { 0.0 };
+    let height = wanted.min(ctx.h - 24.0);
+    // First shorten the existing scrollable list, leaving room for its
+    // empty state and the to-do editor.
+    let room = height - fixed - calendar;
+    let list = room - top;
+    let min_list = if on.is_some() { MIN_LIST } else { 0.0 };
+    if list >= min_list {
+        return Layout { height, list, calendar, scroll: None, scroll_calendar: false };
     }
+    // There is only one scroll region per page. On short displays the
+    // upper controls and list scroll together. Include the calendar only
+    // when pinning it would leave too little room for those controls.
+    let list = on.map_or(0.0, |t| (list_content(st, t) + if t == Tab::Todo { 42.0 } else { 0.0 }).max(MIN_LIST));
+    let scroll_calendar = h.calendar && room < 126.0;
+    let total = top + list + if scroll_calendar { calendar + GAP } else { 0.0 };
+    Layout { height, list, calendar, scroll: Some(total), scroll_calendar }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
-    }
-    if h.timer {
-        y += 52.0 + 10.0;
-    }
-    if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
-    }
-    if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
-    }
-    (W, y.min(ctx.h - 24.0))
+    (W, layout(st, ctx).height)
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let h = &st.cfg.home;
+    let plan = layout(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
@@ -78,6 +97,65 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    let entry = st.cfg.home.calendar.then(|| {
+        let field = a.cut_bottom(ENTRY);
+        a.cut_bottom(GAP);
+        field
+    });
+    let dates = (!plan.scroll_calendar && plan.calendar > 0.0).then(|| a.cut_bottom(plan.calendar));
+    if let Some(total) = plan.scroll {
+        ui.out.body = Some((a, total));
+    } else {
+        sections(ui, a, &plan);
+    }
+    if let Some(dates) = dates {
+        calendar(ui, dates);
+    }
+    if let Some(field) = entry {
+        if st.day < st.today() {
+            ui.button(field, None, tr("Return to today to add an event"), Kind::Normal, Act::Day(st.today()));
+        } else {
+            let hint = if st.day == st.today() { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
+            add_field(ui, field, Field::Agenda, hint);
+        }
+    }
+}
+
+fn add_field(ui: &mut Ui, field: Rect, f: Field, hint: &str) {
+    let st = ui.st;
+    let text = st.draft(f).trim();
+    if text.is_empty() {
+        // Clicking the empty plus starts editing, just like the hint.
+        return ui.field(field, f, hint, Some(g::ADD), 13.0);
+    }
+    let c = ui.c;
+    ui.p.fill(field, 14.0, if st.field == Some(f) { c.raised } else { c.well });
+    let mut editor = field;
+    let add = editor.cut_left(40.0);
+    let entry = smooth_core::quickadd::parse(text, st.today());
+    let spot = ui.spot(if entry.is_some() { editor } else { field }, hint, 14.0, Act::Field(f));
+    spot.role = Role::Field;
+    spot.glow = None;
+    editor.cut_right(14.0);
+    // Match the centre of the icon in the empty field.
+    let button = add.center(28.0, 28.0).offset(3.0, 0.0);
+    if let Some(entry) = entry {
+        let label = if f == Field::Agenda || entry.minutes.is_some() { tr("Add event") } else { tr("Add a to-do") };
+        ui.p.fill(button, 14.0, c.accent);
+        ui.p.icon(g::ADD, button, 15.0, c.on_accent);
+        ui.spot(add, label, 14.0, Act::Submit(f)).tip = Some(label.into());
+    } else {
+        ui.p.icon(g::ADD, button, 15.0, c.faint);
+        let msg = tr("Add a title");
+        let w = ui.p.measure(msg, 12.0, 400) + 12.0;
+        ui.right(msg, editor.cut_right(w), 12.0, 400, c.dim);
+    }
+    ui.edit(editor, f, hint, 13.0);
+}
+
+fn sections(ui: &mut Ui, mut a: Rect, plan: &Layout) {
+    let st = ui.st;
+    let h = &st.cfg.home;
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
@@ -100,10 +178,9 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
-        a.cut_top(10.0);
+        let mut list = a.cut_top(plan.list);
         if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+            add_field(ui, list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"));
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
@@ -118,13 +195,11 @@ pub fn draw(ui: &mut Ui) {
                 }
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
+        } else if plan.scroll.is_some() {
+            draw_rows(ui, on, list.cut_top(list_content(st, on)));
         } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, list_content(st, on)));
         }
-    }
-    if h.calendar {
-        calendar(ui, a);
     }
 }
 
@@ -240,9 +315,21 @@ pub fn ago(st: &State, utc: i64) -> String {
 }
 
 pub fn body(ui: &mut Ui) {
-    let (st, c) = (ui.st, ui.c);
-    let Some(t) = tab(st) else { return };
+    let plan = layout(ui.st, ui.ctx);
     let mut a = ui.p.area();
+    if plan.scroll.is_some() {
+        if plan.scroll_calendar {
+            calendar(ui, a.cut_top(plan.calendar));
+            a.cut_top(GAP);
+        }
+        sections(ui, a, &plan);
+    } else if let Some(t) = tab(ui.st) {
+        draw_rows(ui, t, a);
+    }
+}
+
+fn draw_rows(ui: &mut Ui, t: Tab, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
     let h = row_height(t);
     match t {
         Tab::Stash => {
@@ -317,9 +404,10 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
     let mut head = a.cut_top(34.0);
-    let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
-    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
-    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
+    for (forward, glyph, label) in [(true, g::RIGHT, tr("Later")), (false, g::LEFT, tr("Earlier"))] {
+        let r = head.cut_right(30.0).center(28.0, 28.0);
+        ui.icon_button(r, glyph, label, Act::Day(st.calendar_step(forward)));
+    }
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
@@ -338,6 +426,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     for week in 0..weeks(st) {
         for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
+            let dots = st.event_count(d).min(3);
             let on = d == st.day;
             let q = r.center(36.0, 36.0);
             if on {
@@ -353,19 +442,19 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
+            for k in 0..dots {
+                let n = dots as f32;
                 ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
     }
-    a.cut_top(8.0);
+    a.cut_top(GAP);
     let list = st.agenda(st.day);
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
+    for (start, end, title, place, own) in &list {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
         let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
@@ -377,16 +466,10 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
         }
-        if i == 3 && list.len() > 4 {
-            ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
-        }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
         if !place.is_empty() && r.w - w > 60.0 {
             ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
         }
     }
-    a.cut_top(8.0);
-    let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
 }

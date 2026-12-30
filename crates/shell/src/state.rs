@@ -66,8 +66,6 @@ pub enum Menu {
     Bar,
     Power,
     Stash(u64),
-    /// A program that may have nothing but its icon in the notification area.
-    Tray(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +156,6 @@ pub enum Act {
     ResetIcon(String),
     CloseApp(String),
     EndTask(String),
-    EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -383,6 +380,8 @@ pub struct State {
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
+    /// Cached feed occurrences around the year being browsed, separate from upcoming alerts.
+    pub calendar_page: Option<(i32, Vec<Event>)>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
@@ -464,6 +463,7 @@ impl State {
             weather: None,
             towns: vec![],
             events: vec![],
+            calendar_page: None,
             own: vec![],
             todos: vec![],
             stash: Default::default(),
@@ -595,16 +595,39 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
+    pub fn calendar_step(&self, forward: bool) -> Date {
+        let step = if forward { 1 } else { -1 };
+        if self.month {
+            self.day.add_months(step)
+        } else {
+            self.day.add(7 * step as i64)
+        }
+    }
+
+    fn imported_on(&self, day: Date) -> impl Iterator<Item = &Event> {
+        let (a, b) = (day.at(0), day.add(1).at(0));
+        let feed = match &self.calendar_page {
+            Some((year, page)) if *year == self.day.y && !crate::jobs::calendar_window(self.today()).contains(&day) => page,
+            _ => &self.events,
+        };
+        feed.iter().filter(move |e| e.start < b && (e.start >= a || e.end > a))
+    }
+
+    fn local_on(&self, day: Date) -> impl Iterator<Item = (usize, &OwnEvent)> {
+        let (a, b) = (day.at(0), day.add(1).at(0));
+        self.own.iter().enumerate().filter(move |(_, e)| e.start >= a && e.start < b)
+    }
+
+    /// Date markers and panel sizing need counts, without cloning and sorting titles.
+    pub fn event_count(&self, day: Date) -> usize {
+        self.imported_on(day).count() + self.local_on(day).count()
+    }
+
     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
     pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
         let (a, b) = (day.at(0), day.add(1).at(0));
-        let mut v: Vec<_> = self
-            .events
-            .iter()
-            .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
-            .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
+        let mut v: Vec<_> = self.imported_on(day).map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None)).collect();
+        v.extend(self.local_on(day).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
@@ -616,6 +639,24 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calendar_moves_one_period_even_across_empty_dates() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let today = Date::new(2026, 12, 30);
+        st.now = today.at(600);
+        st.day = today;
+        assert_eq!(st.calendar_step(false), today.add(-7));
+        assert_eq!(st.calendar_step(true), today.add(7));
+        let old = Date::new(2026, 9, 15);
+        st.month = true;
+        assert_eq!(st.calendar_step(false), today.add_months(-1));
+        st.day = old;
+        assert_eq!(st.calendar_step(true), old.add_months(1));
+        st.calendar_page = Some((old.y, vec![Event { title: "Holiday".into(), place: String::new(), start: old.at(0), end: old.add(3).at(0), all_day: true }]));
+        assert_eq!(st.event_count(old.add(2)), 1);
+        assert_eq!(st.agenda(old.add(2))[0].2, "Holiday");
+        assert_eq!(st.event_count(old.add(3)), 0);
+    }
     #[test]
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });

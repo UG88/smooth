@@ -160,9 +160,9 @@ impl Motion {
             Duration::from_secs_f32(ms / 1000.0 / self.k())
         }
     }
-    /// The pill growing into a panel, an island opening.
+    /// Settle at the panel bounds without bouncing past the hit targets.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(15.0, 0.78)
+        self.spring(20.0, 1.0)
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
@@ -279,6 +279,15 @@ mod tests {
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
         assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
+    }
+
+    #[test]
+    fn panels_settle_without_overshoot_at_every_speed() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Default::default() };
+            assert_eq!(m.panel().unwrap().overshoot(), 0.0);
+            assert_eq!(m.feedback().unwrap().overshoot(), 0.0);
+        }
     }
 
     #[test]

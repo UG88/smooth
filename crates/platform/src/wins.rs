@@ -326,6 +326,20 @@ pub fn elevated(pid: u32) -> bool {
     }
 }
 
+fn desktop_frame(style: WINDOW_STYLE) -> bool {
+    // Frameless apps can still maximize or have a resize border. A caption
+    // alone is not a reliable way to recognise an ordinary desktop window.
+    style.contains(WS_MAXIMIZE) || style.contains(WS_THICKFRAME)
+}
+
+#[test]
+fn maximized_and_resizable_windows_keep_the_taskbar_edge() {
+    assert!(desktop_frame(WS_MAXIMIZE | WS_CAPTION));
+    assert!(desktop_frame(WS_MAXIMIZE | WS_POPUP));
+    assert!(desktop_frame(WS_THICKFRAME | WS_POPUP));
+    assert!(!desktop_frame(WS_POPUP | WS_VISIBLE));
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
@@ -349,9 +363,8 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         if !GetMonitorInfoW(m, &mut i).as_bool() {
             return None;
         }
-        // A maximised window with a caption is not full screen even when it overlaps the edges.
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        if style.contains(WS_CAPTION) && style.contains(WS_MAXIMIZE) {
+        if desktop_frame(style) || IsZoomed(w).as_bool() {
             return None;
         }
         let q = i.rcMonitor;

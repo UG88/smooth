@@ -49,7 +49,7 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    Events(u64, Option<i32>, Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -292,29 +292,53 @@ pub fn towns(link: &Link, name: &str) {
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
-pub fn calendars(link: &Link, urls: Vec<String>) {
+pub fn calendar_window(today: Date) -> std::ops::Range<Date> {
+    today.add(-60)..today.add(370)
+}
+
+/// Normal refreshes fetch the current feed. Browsing another year only
+/// expands the cached copy, including adjacent dates in the month grid.
+pub fn calendars(link: &Link, urls: Vec<String>, revision: u64, year: Option<i32>) {
     let link = link.clone();
     thread("calendars", move || {
-        let today = Date::of(os::util::local_now());
+        let range = match year {
+            Some(y) => Date::new(y, 1, 1).add(-42)..Date::new(y + 1, 1, 1).add(42),
+            None => calendar_window(Date::of(os::util::local_now())),
+        };
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
         let mut all = vec![];
         for u in &urls {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
+            let text = match year.is_none().then(|| os::web::get(u)) {
+                Some(Ok(t)) if t.contains("BEGIN:VCALENDAR") => {
                     let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
                     t
                 }
                 _ => std::fs::read_to_string(&copy).unwrap_or_default(),
             };
-            all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
+            all.extend(ics::events(&text, range.start, range.end, &to_local));
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        link.send(Msg::Events(revision, year, all));
     });
 }
+#[test]
+#[ignore = "run with a fresh empty SMOOTH_HOME"]
+fn browsing_history_reads_cached_calendar_occurrences() {
+    assert!(std::env::var_os("SMOOTH_HOME").is_some() && data_dir().read_dir().unwrap().next().is_none());
+    let dir = data_dir().join("calendars");
+    std::fs::create_dir(&dir).unwrap();
+    let url = "sample-calendar";
+    let copy = dir.join(format!("{:016x}.ics", hash(url)));
+    std::fs::write(copy, "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Sample\nDTSTART:20210311T103000\nRRULE:FREQ=DAILY;COUNT=3\nEND:VEVENT\nEND:VCALENDAR").unwrap();
+    let (link, rx) = Link::new(0);
+    calendars(&link, vec![url.into()], 3, Some(2021));
+    let Msg::Events(3, Some(2021), entries) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("wrong calendar result") };
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[2].start, Date::new(2021, 3, 13).at(630));
+}
+
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }

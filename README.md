@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 
-**Smooth · UG88 edition** is an independent modification of [fursonek/smooth](https://github.com/fursonek/smooth) by [UNTILGAMER (UG88)](https://github.com/UG88), modified December 26, 2026. Original work © Smooth contributors. This edition is free software under [GNU GPL version 3](LICENSE), without warranty. The original project retains its own authorship and is separate from this release.
+**Smooth · UG88 edition** is an independent modification of [fursonek/smooth](https://github.com/fursonek/smooth) by [UNTILGAMER (UG88)](https://github.com/UG88), modified December 30, 2026. Original work © Smooth contributors. This edition is free software under [GNU GPL version 3](LICENSE), without warranty. The original project retains its own authorship and is separate from this release.
 
 **[Download Smooth Setup for Windows 11 x64](https://github.com/UG88/smooth/releases/latest/download/Smooth-Setup.exe)** · [Release notes](https://github.com/UG88/smooth/releases)
 
@@ -19,7 +19,7 @@ For a saved password, choose **Password & QR** or open a saved profile. In Windo
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 0.4, early.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
+> **Version 0.5.2 · Early release.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
 > far. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
@@ -82,9 +82,10 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
 | middle click on an app | new window |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
-| right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon ends its program |
+| right click | opens the selected notification icon’s own app menu directly |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | copy the active standard tray menu as an image while it is open |
 
-Each of these can be handed back to Windows in the settings.
+The menu copy shortcut is active only for standard Windows tray menus and only when the shortcut is available. Apps that draw custom menus keep their own styling and shortcuts.
 
 To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*.
 

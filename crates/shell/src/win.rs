@@ -36,6 +36,7 @@ pub enum Ev {
     /// The shell hook: code and window.
     Shell(u32, isize),
     Clipboard,
+    CopyTrayMenu,
     Settings(u32),
     Display,
     /// Woke up from sleep.
@@ -90,6 +91,26 @@ thread_local! {
 }
 
 pub const WAKE: u32 = WM_APP + 1;
+const COPY_TRAY: i32 = 0x532;
+
+/// The shortcut belongs to Smooth only during a standard tray menu.
+pub struct MenuCopyKey(isize);
+
+impl MenuCopyKey {
+    pub fn register(host: isize) -> Option<Self> {
+        unsafe { RegisterHotKey(Some(hwnd(host)), COPY_TRAY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_C.0 as u32).ok()? };
+        Some(Self(host))
+    }
+}
+
+impl Drop for MenuCopyKey {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd(self.0)), COPY_TRAY);
+        }
+    }
+}
+
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
 
@@ -151,7 +172,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Leave(me));
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => push(Ev::Press(me, Button::Left, x, y)),
-            WM_RBUTTONDOWN => push(Ev::Press(me, Button::Right, x, y)),
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => push(Ev::Press(me, Button::Right, x, y)),
             WM_MBUTTONDOWN => push(Ev::Press(me, Button::Middle, x, y)),
             WM_LBUTTONUP => push(Ev::Release(me, Button::Left, x, y)),
             WM_RBUTTONUP => push(Ev::Release(me, Button::Right, x, y)),
@@ -195,6 +216,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+            WM_HOTKEY if w.0 == COPY_TRAY as usize && HOST_ID.get() == me => push(Ev::CopyTrayMenu),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {

@@ -43,7 +43,12 @@ fn time(tok: &str) -> Option<i64> {
 }
 
 pub fn parse(text: &str, today: Date) -> Option<Entry> {
-    let mut day = today;
+    parse_for(text, today, today)
+}
+
+/// A selected calendar date is the default only when the text names no day.
+pub fn parse_for(text: &str, today: Date, selected: Date) -> Option<Entry> {
+    let mut day = None;
     let mut minutes = None;
     let mut words: Vec<&str> = Vec::new();
     let toks: Vec<&str> = text.split_whitespace().collect();
@@ -68,7 +73,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
                 continue;
             }
         }
-        if day == today {
+        if day.is_none() {
             let hit = match low.as_str() {
                 "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
                 "tomorrow" | "jutro" => Some(today.add(1)),
@@ -79,7 +84,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
                 }),
             };
             if let Some(d) = hit {
-                day = d;
+                day = Some(d);
                 drop_joiner(&mut words);
                 continue;
             }
@@ -87,7 +92,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
         words.push(raw);
     }
     let title = words.join(" ").trim_matches([',', ' ']).to_string();
-    (!title.is_empty()).then_some(Entry { title, day, minutes })
+    (!title.is_empty()).then_some(Entry { title, day: day.unwrap_or(selected), minutes })
 }
 
 fn drop_joiner(words: &mut Vec<&str>) {
@@ -153,6 +158,16 @@ mod tests {
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
         assert_eq!(p("15:00"), None);
         assert_eq!(p("  "), None);
+    }
+    #[test]
+    fn selected_day_is_the_default_and_relative_dates_use_today() {
+        let today = Date::new(2026, 12, 30);
+        let selected = today.add(5);
+        let day = |s| parse_for(s, today, selected).unwrap().day;
+        assert_eq!(day("Lunch 13:00"), selected);
+        assert_eq!(day("Lunch today 13:00"), today);
+        assert_eq!(day("Lunch tomorrow"), today.add(1));
+        assert_eq!(day("Lunch"), selected);
     }
     #[test]
     fn durations() {
