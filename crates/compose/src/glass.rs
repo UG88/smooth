@@ -86,7 +86,16 @@ pub struct Shape {
     pub radius: f32,
 }
 
+/// Keep small controls free of the nine-grid shadow sized for panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decoration {
+    Panel,
+    Flat,
+    ContentOnly,
+}
+
 pub struct Glass {
+    decoration: Cell<Decoration>,
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
     props: CompositionPropertySet,
@@ -165,6 +174,7 @@ impl Glass {
         kids.InsertAtTop(&above)?;
         root.SetIsVisible(false)?;
         Ok(Glass {
+            decoration: Cell::new(Decoration::Panel),
             gfx: gfx.clone(),
             root,
             props,
@@ -199,6 +209,25 @@ impl Glass {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(e)?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         Ok(x)
+    }
+
+    pub fn decorate(&self, next: Decoration, time: Duration) -> Result<()> {
+        let old = self.decoration.get();
+        if old == next {
+            return Ok(());
+        }
+        self.shadow.SetIsVisible(next == Decoration::Panel)?;
+        if next == Decoration::Panel {
+            fade(&self.shadow, Some(0.0), 1.0, time, Duration::ZERO)?;
+        }
+        if (old == Decoration::ContentOnly) != (next == Decoration::ContentOnly) {
+            let opacity = if next == Decoration::ContentOnly { 0.0 } else { 1.0 };
+            fade(&self.backdrop, None, opacity, time, Duration::ZERO)?;
+            fade(&self.tint, None, opacity, time, Duration::ZERO)?;
+            fade(&self.rim, None, opacity, time, Duration::ZERO)?;
+        }
+        self.decoration.set(next);
+        Ok(())
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {

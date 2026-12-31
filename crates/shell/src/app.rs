@@ -3,6 +3,7 @@
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::sounds::Cue;
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
@@ -35,6 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    Alarm,
+    Snooze,
     Minute,
     Second,
     Stats,
@@ -100,6 +103,7 @@ const LOOK: u64 = 6 * 60 * 60_000;
 pub struct Unsaved {
     pub config: bool,
     pub todos: bool,
+    pub jots: bool,
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
@@ -194,6 +198,273 @@ pub(crate) fn trial_app() -> Result<(windows::System::DispatcherQueueController,
     win::visible(a.screens[0].input, false);
     win::visible(a.screens[0].show, false);
     Ok((queue, a))
+}
+
+#[test]
+#[ignore = "uses the Windows compositor, run separately with a fresh empty SMOOTH_HOME"]
+fn dynamic_island_hover_click_and_disable() -> Result<()> {
+    let (_queue, mut a) = trial_app()?;
+    // Destroy native windows before the thread-local Windows event queue, even on failure.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_island(&mut a)));
+    a.screens.clear();
+    win::destroy(a.host);
+    result.unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+#[cfg(test)]
+fn check_island(a: &mut App) -> Result<()> {
+    use crate::win::Button;
+    let h = a.screens[0].input;
+    let monitor = a.screens[0].m.id;
+    let slot = Slot::Bar(Island::Pill);
+    let draw = |a: &mut App| -> Result<()> {
+        a.aside();
+        a.screens[0].refresh(&a.st, a.motion, &a.shown, topic::ALL)?;
+        a.check_focus();
+        Ok(())
+    };
+    let pill = |a: &App| a.screens[0].island(Island::Pill).unwrap();
+    let click = |a: &mut App, x: f32, y: f32| {
+        let k = a.screens[0].scale;
+        let (x, y) = ((x * k).round() as i32, (y * k).round() as i32);
+        a.input(Ev::Press(h, Button::Left, x, y));
+        a.input(Ev::Release(h, Button::Left, x, y));
+    };
+    a.st.cfg.bar.hide = Hide::Always;
+    a.last = (a.screens[0].m.x + a.screens[0].m.w / 2, a.screens[0].m.y + 20);
+    a.screens[0].slim_island = true;
+    // This trial runs alongside the real desktop. Simulate both window states explicitly.
+    a.covered = vec![monitor];
+    draw(a)?;
+    assert_eq!(a.screens[0].side, Side::Gone);
+    a.covered.clear();
+    draw(a)?;
+    assert_eq!(a.screens[0].side, Side::Pill);
+    let r = pill(a);
+    assert_eq!(r.h, 12.0);
+    assert!(a.screens[0].hit(&a.st, r.cx(), 200.0).is_none());
+    a.point(0, Some((r.cx(), r.cy())));
+    assert!(a.waiting(Tick::Tip));
+    a.point(0, None);
+    assert!(!a.waiting(Tick::Tip));
+    a.point(0, Some((r.cx(), r.cy())));
+    a.cancel(Tick::Tip);
+    a.tick(Tick::Tip);
+    draw(a)?;
+    assert!(a.soft && a.is_open(&What::Home, monitor));
+    assert_eq!(a.screens[0].side, Side::Pill);
+    assert!(pill(a).contains(r.cx(), r.cy()));
+    a.point(0, None);
+    assert!(a.waiting(Tick::Unhover));
+    a.cancel(Tick::Unhover);
+    a.tick(Tick::Unhover);
+    draw(a)?;
+    assert!(a.panel().is_none());
+    a.point(0, Some((r.cx(), r.cy())));
+    a.cancel(Tick::Tip);
+    a.tick(Tick::Tip);
+    draw(a)?;
+    let home = pill(a);
+    click(a, home.x + 40.0, home.y + 32.0);
+    a.point(0, None);
+    assert!(!a.soft && !a.waiting(Tick::Unhover) && a.is_open(&What::Home, monitor));
+    let watch_button = |a: &App, reset: bool| {
+        a.screens[0]
+            .surface(slot)
+            .unwrap()
+            .page
+            .order()
+            .into_iter()
+            .find_map(|p| {
+                let (s, r) = a.screens[0].spot(slot, p)?;
+                (if reset { matches!(s.act, Act::WatchReset) } else { matches!(s.act, Act::WatchToggle) }).then_some(r)
+            })
+            .unwrap()
+    };
+    for reset in [false, false, true] {
+        let control = watch_button(a, reset);
+        click(a, control.cx(), control.cy());
+        draw(a)?;
+        if reset {
+            assert!(a.st.watch.saved.is_zero() && a.st.watch.since.is_none());
+        } else if a.st.watch.saved.is_zero() {
+            assert_eq!(a.st.pill(), Pill::Stopwatch);
+        } else {
+            assert!(a.st.watch.since.is_none());
+        }
+    }
+    let hit = |a: &mut App, want: fn(&Act) -> bool| -> Result<()> {
+        draw(a)?;
+        let screen = &a.screens[0];
+        let target = screen
+            .surface(slot)
+            .unwrap()
+            .page
+            .order()
+            .into_iter()
+            .find_map(|p| {
+                let (s, r) = screen.spot(slot, p)?;
+                want(&s.act).then_some(r)
+            })
+            .expect("island control");
+        click(a, target.cx(), target.cy());
+        draw(a)
+    };
+    hit(a, |x| matches!(x, Act::IslandPage(IslandPage::Notes)))?;
+    hit(a, |x| matches!(x, Act::Field(Field::Jot)))?;
+    for ch in "Test 12:30".chars() {
+        a.input(Ev::Char(ch));
+    }
+    hit(a, |x| matches!(x, Act::Submit(Field::Jot)))?;
+    a.save();
+    assert_eq!(store::load::<Vec<String>>(&file("quick-notes.json")), ["Test 12:30"]);
+    hit(a, |x| matches!(x, Act::DeleteJot(0)))?;
+    a.save();
+    assert!(store::load::<Vec<String>>(&file("quick-notes.json")).is_empty());
+    hit(a, |x| matches!(x, Act::IslandPage(IslandPage::Tools)))?;
+    a.demand();
+    assert!(a.waiting(Tick::Stats));
+    hit(a, |x| matches!(x, Act::IslandPage(IslandPage::Clock)))?;
+    a.demand();
+    assert!(!a.waiting(Tick::Stats));
+    hit(a, |x| matches!(x, Act::WatchToggle))?;
+    hit(a, |x| matches!(x, Act::Lap))?;
+    hit(a, |x| matches!(x, Act::WatchToggle))?;
+    assert_eq!(a.st.watch.laps.len(), 1);
+    hit(a, |x| matches!(x, Act::WatchReset))?;
+    assert!(a.st.watch.laps.is_empty());
+    hit(a, |x| matches!(x, Act::Timer(60)))?;
+    assert_eq!(a.st.timer.as_ref().unwrap().total, 60);
+    a.st.timer.as_mut().unwrap().ends = Instant::now();
+    a.tick(Tick::Second);
+    assert!(a.waiting(Tick::Alarm));
+    hit(a, |x| matches!(x, Act::Alarm(true)))?;
+    assert!(a.waiting(Tick::Snooze));
+    hit(a, |x| matches!(x, Act::CancelSnooze(0)))?;
+    assert!(!a.waiting(Tick::Snooze));
+    // Keep synthetic transport commands away from the user's player.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let _service = std::mem::replace(&mut a.to.media, sender);
+    a.st.track = Some(media::Track {
+        app: "Test".into(),
+        title: "Sample".into(),
+        artist: String::new(),
+        cover: None,
+        playing: false,
+        position: 4.0,
+        duration: 13.0,
+        at: Instant::now(),
+        can_next: true,
+        can_prev: true,
+        can_seek: true,
+        sources: 2,
+    });
+    hit(a, |x| matches!(x, Act::IslandPage(IslandPage::Music)))?;
+    hit(a, |x| matches!(x, Act::SkipSeconds(10)))?;
+    assert_eq!(receiver.try_recv(), Ok(media::Cmd::Seek(13.0)));
+    hit(a, |x| matches!(x, Act::SkipSeconds(-10)))?;
+    assert_eq!(receiver.try_recv(), Ok(media::Cmd::Seek(3.0)));
+    a.close(false);
+    hit(a, |x| matches!(x, Act::Media(media::Cmd::Toggle)))?;
+    assert_eq!(receiver.try_recv(), Ok(media::Cmd::Toggle));
+    assert!(a.panel().is_none() && a.st.track.as_ref().unwrap().playing);
+    assert!(!a.waiting(Tick::Tip), "resume opened Home without pointer movement");
+    let pause_visible = |a: &App| a.screens[0].surface(slot).unwrap().page.pause_visible();
+    for skip in [true, false] {
+        let track = a.st.track.as_mut().unwrap();
+        track.can_prev = skip;
+        track.can_next = skip;
+        a.point(0, None);
+        draw(a)?;
+        let playing = pill(a);
+        assert!(a.screens[0].has_wave() && !pause_visible(a));
+        let page = &a.screens[0].surface(slot).unwrap().page;
+        let index = page.out.wave_pause.expect("playing wave is a button");
+        let (spot, button) = a.screens[0].spot(slot, crate::surface::Place::Chrome(index)).unwrap();
+        assert!(matches!(spot.act, Act::Media(media::Cmd::Toggle)));
+        let wave = page.out.wave.unwrap().0;
+        assert!(button.contains(playing.x + wave.cx(), playing.y + wave.cy()));
+        a.point(0, Some((playing.x + 16.0, playing.cy())));
+        assert!(a.waiting(Tick::Tip));
+        a.point(0, Some((button.cx(), button.cy())));
+        assert!(!a.waiting(Tick::Tip) && pause_visible(a));
+        draw(a)?;
+        assert!(a.screens[0].has_wave() && pause_visible(a) && a.panel().is_none());
+        assert_eq!(pill(a), playing);
+        a.point(0, None);
+        assert!(!pause_visible(a) && a.screens[0].has_wave());
+        click(a, button.cx(), button.cy());
+        draw(a)?;
+        assert_eq!(receiver.try_recv(), Ok(media::Cmd::Toggle));
+        assert!(!a.screens[0].has_wave() && !a.st.track.as_ref().unwrap().playing);
+        hit(a, |x| matches!(x, Act::Media(media::Cmd::Toggle)))?;
+        assert_eq!(receiver.try_recv(), Ok(media::Cmd::Toggle));
+        assert!(a.screens[0].has_wave() && !a.waiting(Tick::Tip));
+    }
+    a.st.track.as_mut().unwrap().can_next = true;
+    hit(a, |x| matches!(x, Act::Media(media::Cmd::Next)))?;
+    assert_eq!(receiver.try_recv(), Ok(media::Cmd::Next));
+    a.st.track = None;
+    a.open(What::Home, Some(monitor), None);
+    draw(a)?;
+    let event = store::OwnEvent { title: "Sample reminder".into(), start: a.st.today().at(600) };
+    a.st.now = event.start;
+    a.st.own.push(event);
+    a.event_reminder();
+    assert_eq!(a.st.pill(), Pill::Alarm);
+    a.finish_alarm(true);
+    assert!(a.waiting(Tick::Snooze) && !a.waiting(Tick::Alarm));
+    assert!(a.st.snoozed[0].0.duration_since(Instant::now()).as_secs() >= 299);
+    a.st.snoozed[0].0 = Instant::now();
+    a.tick(Tick::Snooze);
+    assert_eq!(a.st.alarm.as_ref().unwrap().cue, Cue::Event);
+    a.tick(Tick::Alarm);
+    a.event_reminder();
+    assert!(a.st.alarm.is_none() && !a.waiting(Tick::Snooze));
+    let quick = a.screens[0]
+        .surface(slot)
+        .unwrap()
+        .page
+        .order()
+        .into_iter()
+        .find_map(|p| {
+            let (s, r) = a.screens[0].spot(slot, p)?;
+            matches!(s.act, Act::Open(What::Quick(Quick::Main))).then_some(r)
+        })
+        .unwrap();
+    click(a, quick.cx(), quick.cy());
+    draw(a)?;
+    assert!(a.is_open(&What::Quick(Quick::Main), monitor));
+    a.close(false);
+    a.point(0, None);
+    a.st.cfg.bar.island_hover = false;
+    draw(a)?;
+    a.point(0, Some((r.cx(), r.cy())));
+    assert!(!a.waiting(Tick::Tip));
+    click(a, r.cx(), r.cy());
+    assert!(a.is_open(&What::Home, monitor) && !a.soft);
+    a.close(false);
+    a.point(0, None);
+    a.st.cfg.bar.island_hover = true;
+    a.st.cfg.bar.hide = Hide::Never;
+    draw(a)?;
+    a.point(0, Some((r.cx(), r.cy())));
+    assert!(a.waiting(Tick::Tip));
+    a.set(|c| c.bar.dynamic_island = false);
+    a.covered.clear();
+    draw(a)?;
+    assert!(!a.waiting(Tick::Tip) && !a.screens[0].slim_island);
+    let docked = pill(a);
+    assert_eq!(a.screens[0].side, Side::Here, "covered: {}", a.covered.contains(&monitor));
+    assert!(matches!(a.screens[0].hit(&a.st, docked.cx(), docked.cy()), Some((Slot::Bar(Island::Pill), Some(_)))));
+    assert!(docked.y > home.y + 100.0);
+    assert!(a.screens[0].hit(&a.st, r.cx(), r.cy()).is_none());
+    a.point(0, Some((docked.cx(), docked.cy())));
+    a.show_tip();
+    assert!(a.panel().is_none() && !a.waiting(Tick::Tip));
+    click(a, docked.cx(), docked.cy());
+    assert!(a.is_open(&What::Home, monitor), "panel {:?}, pill {:?}", a.panel(), a.st.pill());
+    Ok(())
 }
 
 #[test]
@@ -534,6 +805,7 @@ pub struct App {
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
+    last_event_minute: Option<i64>,
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -633,6 +905,7 @@ impl App {
             listening: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
+            last_event_minute: None,
             failed: 0,
             tray_click: None,
             tray_menu: None,
@@ -807,14 +1080,15 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let tools = self.st.cfg.bar.dynamic_island && self.panel() == Some(&What::Home) && self.st.island_page == IslandPage::Tools;
+        let stats = tools || widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
                 Tick::Stats,
                 if self.st.cpu.len() < 2 {
                     250
-                } else if widget.is_some() {
+                } else if tools || widget.is_some() {
                     1000
                 } else {
                     2000
@@ -830,8 +1104,19 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+        } else if self.st.cfg.home.stopwatch
+            && self.st.watch.since.is_some()
+            && self.visible
+            && !self.game
+            && (home || (self.screens.iter().any(|s| s.side.shows(Island::Pill)) && self.st.pill() == Pill::Stopwatch))
+        {
+            // Only repaint a visible stopwatch. Hidden time is recovered from Instant.
+            let ms = self.st.watch.elapsed(Instant::now()).subsec_millis();
+            self.after(Tick::Second, u64::from(1001 - ms));
         } else if home && playing {
             self.after(Tick::Second, 1000);
+        } else {
+            self.cancel(Tick::Second);
         }
         // When does what the pill shows run out?
         let now = Instant::now();
@@ -858,6 +1143,7 @@ impl App {
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
+                self.event_reminder();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
@@ -1028,6 +1314,17 @@ impl App {
             }
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
+            Tick::Alarm => self.finish_alarm(false),
+            Tick::Snooze => {
+                if let Some(i) = self.st.snoozed.iter().position(|(when, _)| *when <= Instant::now()) {
+                    let (_, alarm) = self.st.snoozed.remove(i);
+                    if !self.quiet() && !self.game {
+                        self.start_alarm(alarm);
+                    }
+                    self.dirty |= topic::TIMER;
+                }
+                self.schedule_snooze();
+            }
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
@@ -1493,6 +1790,7 @@ impl App {
                     st.events = v;
                     st.calendar_page = None;
                     self.later(Tick::CalendarPage, 0);
+                    self.event_reminder();
                 }
                 self.dirty |= topic::AGENDA;
             }
@@ -1770,13 +2068,20 @@ impl App {
         let front = wins::foreground();
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
-        for s in &self.screens {
+        for s in &mut self.screens {
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
+            // Reuse the shell's window-change pass. No island watcher or polling timer.
+            let bar = &self.st.cfg.bar;
+            let slim = bar.dynamic_island && bar.island_slim && top.is_some_and(wins::maximized);
+            if s.slim_island != slim {
+                s.slim_island = slim;
+                self.dirty |= topic::PILL;
+            }
             if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
                 covered.push(s.m.id);
             }
@@ -1809,6 +2114,9 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        if self.st.cfg.bar.dynamic_island && self.soft && self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home && covered.contains(&p.monitor)) {
+            self.close(false);
+        }
         self.covered = covered;
         self.aside();
     }
@@ -1836,13 +2144,15 @@ impl App {
             // The card of a screenshot is the pill still, and the rest of the bar stays away.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
-            let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let pointed = !full && s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let detached = self.st.cfg.bar.dynamic_island && !full;
+            let island_panel = detached && self.shown.panel.as_ref().is_some_and(|p| p.monitor == id && crate::overlay::grows_from(&p.what) == Some(Island::Pill));
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used: panel == Some(false) && !shot && !island_panel || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo,
-                news: pointed || shot || self.news(full),
+                news: detached || pointed || shot || self.news(full),
             });
             if s.side != side {
                 if side == Side::Here {
@@ -1852,7 +2162,7 @@ impl App {
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
-            if pointed {
+            if pointed && !detached {
                 self.after(Tick::Look, 400);
             }
         }
@@ -1869,7 +2179,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || !full && (st.alarm.is_some() || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1971,20 +2281,29 @@ impl App {
             self.prepare(&what);
         }
         self.dirty |= topic::VIEW;
-        if what != What::Switcher && !self.run.hands_off {
+        if what != What::Switcher {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
-                let front = wins::foreground();
-                if front != h {
-                    if !self.screens.iter().any(|s| s.input == front) {
-                        self.before = front;
-                    }
-                    win::focus(h);
-                }
+                self.focus_panel(h);
             }
+        }
+    }
+    pub fn focus_panel(&mut self, h: isize) {
+        if self.run.hands_off {
+            return;
+        }
+        let front = wins::foreground();
+        if front != h {
+            if !self.screens.iter().any(|s| s.input == front) {
+                self.before = front;
+            }
+            win::focus(h);
         }
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if what == What::Home {
+            self.st.island_page = IslandPage::Home;
+        }
         self.forget_password();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
@@ -2007,6 +2326,7 @@ impl App {
             }
             What::Clips => self.open_clips(),
             What::Home => {
+                self.st.island_page = IslandPage::Home;
                 self.st.now = util::local_now();
                 self.st.day = self.st.today();
             }
@@ -2053,6 +2373,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Home {
+            self.finish_alarm(false);
+        }
         if p.what == What::Switcher && !self.switch_all.is_empty() {
             self.cancel_switch();
         }
@@ -2158,6 +2481,7 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
+            self.sound(Cue::Message);
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
@@ -2325,14 +2649,77 @@ impl App {
         }
     }
 
+    pub fn sound(&self, cue: Cue) {
+        if self.st.alarm.is_none() && !self.run.hands_off && !self.game && !self.quiet() && cue.enabled(&self.st.cfg.alerts) {
+            cue.play(false);
+        }
+    }
+
+    fn event_reminder(&mut self) {
+        let minute = self.st.now.div_euclid(60);
+        if !self.st.cfg.home.calendar || self.last_event_minute == Some(minute) {
+            return;
+        }
+        let due = self.st.due_events();
+        if due.is_empty() {
+            return;
+        }
+        self.last_event_minute = Some(minute);
+        if self.quiet() || self.game {
+            return;
+        }
+        let body = if self.st.cfg.alerts.in_pill {
+            due.join(" · ")
+        } else if Cue::Event.enabled(&self.st.cfg.alerts) {
+            tr("Calendar").to_owned()
+        } else {
+            return;
+        };
+        self.start_alarm(Alarm { title: tr("Starting now").into(), body, cue: Cue::Event });
+    }
+
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
-        unsafe {
-            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+        self.start_alarm(Alarm {
+            title: if t.focus { tr("Focus is over") } else { tr("Time is up") }.into(),
+            body: smooth_core::date::exact(t.total),
+            cue: if t.focus { Cue::Focus } else { Cue::Timer },
+        });
+    }
+
+    fn start_alarm(&mut self, alarm: Alarm) {
+        if self.st.alarm.is_some() {
+            self.st.snoozed.push((Instant::now() + Duration::from_secs(4), alarm));
+            self.schedule_snooze();
+            return;
         }
-        let len = smooth_core::date::exact(t.total);
-        self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
-        self.dirty |= topic::TIMER;
+        if !self.run.hands_off && !self.game && !self.quiet() && alarm.cue.enabled(&self.st.cfg.alerts) {
+            alarm.cue.play(true);
+        }
+        crate::uia::announce(self, &format!("{} {}", alarm.title, alarm.body));
+        self.st.alarm = Some(alarm);
+        self.later(Tick::Alarm, 4000);
+        self.dirty |= topic::TIMER | topic::PILL;
+    }
+
+    pub fn schedule_snooze(&mut self) {
+        self.cancel(Tick::Snooze);
+        if let Some(when) = self.st.snoozed.iter().map(|s| s.0).min() {
+            self.at(Tick::Snooze, when);
+        }
+    }
+
+    pub fn finish_alarm(&mut self, snooze: bool) {
+        let Some(alarm) = self.st.alarm.take() else { return };
+        self.cancel(Tick::Alarm);
+        if !self.run.hands_off {
+            crate::sounds::silence();
+        }
+        if snooze {
+            self.st.snoozed.push((Instant::now() + Duration::from_secs(300), alarm));
+            self.schedule_snooze();
+        }
+        self.dirty |= topic::TIMER | topic::PILL;
     }
 
     // Settings and files.
@@ -2345,6 +2732,34 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        let island_changed = was.bar.dynamic_island != now.bar.dynamic_island;
+        if island_changed {
+            self.st.island_page = IslandPage::Home;
+        }
+        if island_changed || self.st.alarm.as_ref().is_some_and(|a| a.cue.enabled(&was.alerts) && !a.cue.enabled(&now.alerts)) {
+            self.finish_alarm(false);
+        }
+        if !now.home.stopwatch && self.st.watch.since.is_some() {
+            self.st.watch.toggle(Instant::now());
+        }
+        if island_changed || was.bar.island_hover != now.bar.island_hover {
+            if matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) {
+                self.cancel(Tick::Tip);
+            }
+            if self.soft && self.panel() == Some(&What::Home) {
+                self.cancel(Tick::Unhover);
+                self.close(false);
+            }
+        }
+        if island_changed || was.bar.island_slim != now.bar.island_slim {
+            if now.bar.dynamic_island && now.bar.island_slim {
+                self.look_around();
+            } else {
+                for screen in &mut self.screens {
+                    screen.slim_island = false;
+                }
+            }
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
@@ -2435,6 +2850,11 @@ impl App {
         if u.config {
             ok &= st.cfg.save(&file("config.toml")).is_ok();
         }
+        if u.jots {
+            if let Some(notes) = &st.jots {
+                ok &= store::save(&file("quick-notes.json"), notes).is_ok();
+            }
+        }
         if u.todos {
             ok &= store::save(&file("todos.json"), &st.todos).is_ok();
         }
@@ -2458,6 +2878,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.finish_alarm(false);
         self.screen_time();
         self.save();
         audio::stop_listening();

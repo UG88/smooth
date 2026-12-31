@@ -13,6 +13,7 @@ use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+pub const SLIM_HANDLE: (f32, f32) = (58.0, 12.0);
 pub const SLOT: f32 = 42.0;
 const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
@@ -63,13 +64,31 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 }
 fn pill_height(st: &State) -> f32 {
     match st.pill() {
-        Pill::Toast => 62.0,
+        Pill::Toast | Pill::Alarm => 62.0,
+        Pill::Idle if st.cfg.bar.dynamic_island => 24.0,
+        Pill::Media if st.cfg.bar.dynamic_island && st.track.as_ref().is_some_and(|t| !t.playing) => 32.0,
         _ => PILL_H,
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
+    if crate::layout::detached(st, i) && st.pill() == Pill::Idle {
+        // Keep the hover target comfortable without painting a second pill behind the handle.
+        let a = ui.p.area();
+        let slim = h < 20.0;
+        let r = if slim { a.center(40.0, 6.0) } else { a.center(50.0, 14.0) };
+        let q = r.h / 2.0;
+        ui.p.fill_gradient(r, q, &[(0.0, Color::BLACK.alpha(0.66)), (1.0, Color::BLACK.alpha(0.82))], false);
+        ui.p.stroke(r, q, 0.8, Color::WHITE.alpha(0.22));
+        if !slim && st.cfg.home.notifications && st.unread() > 0 {
+            ui.p.circle(r.right() - q, r.cy(), 2.0, c.accent);
+        }
+        let handle = ui.spot(a, tr("Dynamic Island"), h / 2.0, Act::Toggle(What::Home));
+        handle.glow = None;
+        handle.alt = Act::Open(What::Menu(Menu::Bar));
+        return;
+    }
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
@@ -116,6 +135,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     },
                 )
             }
+            Pill::Alarm => (tr("Dismiss").into(), Act::Alarm(false)),
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
@@ -199,16 +219,29 @@ pub fn degrees(st: &State, t: f32) -> String {
     let t = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
     format!("{}°", t.round() as i32)
 }
-pub fn net_glyph(st: &State) -> char {
-    let n = &st.net;
-    if n.wireless {
-        g::WIFI[n.bars.min(4) as usize]
-    } else if n.name.is_empty() {
-        g::OFFLINE
-    } else {
-        g::ETHERNET
+pub fn network_status(n: &smooth_platform::net::Net) -> (char, &str) {
+    use smooth_platform::net::Transport;
+    match n.primary {
+        Transport::Wifi => (g::WIFI[n.bars.min(4) as usize], if n.name.is_empty() { "Wi-Fi" } else { &n.name }),
+        Transport::Ethernet => (g::ETHERNET, "Ethernet"),
+        Transport::Other => (g::NETWORK, tr("Network")),
+        Transport::Offline => (g::OFFLINE, tr("Not connected")),
     }
 }
+
+#[test]
+fn primary_icon_does_not_follow_a_secondary_radio() {
+    use smooth_platform::net::{Net, Transport};
+    let mut n = Net { wireless: true, wifi: Some(true), bars: 3, name: "Sample".into(), primary: Transport::Ethernet, ..Default::default() };
+    assert_eq!(network_status(&n), (g::ETHERNET, "Ethernet"));
+    n.primary = Transport::Wifi;
+    assert_eq!(network_status(&n), (g::WIFI[3], "Sample"));
+    n.primary = Transport::Other;
+    assert_eq!(network_status(&n).0, g::NETWORK);
+    n.primary = Transport::Offline;
+    assert_eq!(network_status(&n).0, g::OFFLINE);
+}
+
 pub fn volume_glyph(st: &State) -> char {
     let s = &st.sound;
     match (s.volume * 100.0) as u32 {
@@ -256,7 +289,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
-            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+            let (glyph, network) = network_status(&st.net);
+            let now = format!("{network}, {}", percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
@@ -266,7 +300,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(g::CAMERA, 13.0, c.good);
                     f.gap(7.0);
                 }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
+                f.icon(glyph, 15.0, if st.net.online { c.text } else { c.dim });
                 f.gap(8.0);
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
                 if let Some(b) = &st.battery {
@@ -507,9 +541,24 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+pub(super) fn alarm(ui: &mut Ui, mut r: Rect) {
+    let Some(alarm) = &ui.st.alarm else { return };
+    let c = ui.c;
+    ui.p.icon(g::BELL, r.cut_left(26.0), 17.0, c.accent);
+    r.cut_left(8.0);
+    ui.icon_button(r.cut_right(32.0).center(30.0, 30.0), g::CLOSE, tr("Dismiss"), Act::Alarm(false));
+    r.cut_right(4.0);
+    ui.button(r.cut_right(78.0).center(78.0, 32.0), None, "+5 min", Kind::Normal, Act::Alarm(true)).label = tr("Snooze for 5 minutes").into();
+    r.cut_right(8.0);
+    ui.text(&alarm.title, r.cut_top(25.0), 14.0, 600, c.text);
+    ui.text(&alarm.body, r.cut_top(20.0), 12.5, 400, c.dim);
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
+        Pill::Alarm => f.add(354.0, |ui, r| alarm(ui, r.inset(16.0, 6.0))),
+        Pill::Idle if st.cfg.bar.dynamic_island => f.gap(58.0),
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -545,6 +594,23 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
+            if st.cfg.bar.dynamic_island && !t.playing {
+                f.gap(8.0);
+                f.add(24.0, |ui, r| {
+                    let r = r.center(22.0, 22.0);
+                    if let Some(k) = &st.cover {
+                        ui.p.image(&k.1, r, 7.0, 1.0);
+                    } else {
+                        ui.picture(&IconRef::App(t.app.clone()), r);
+                    }
+                });
+                f.gap(4.0);
+                f.add(30.0, |ui, r| {
+                    ui.icon_button(r.center(28.0, 28.0), g::PLAY, tr("Play"), Act::Media(smooth_platform::media::Cmd::Toggle));
+                });
+                f.gap(4.0);
+                return;
+            }
             f.gap(8.0);
             f.add(30.0, |ui, r| {
                 let r = r.center(30.0, 30.0);
@@ -555,7 +621,7 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let shown = w.clamp(60.0, if st.cfg.bar.dynamic_island { 145.0 } else { 210.0 });
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
@@ -569,9 +635,42 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
+            if st.cfg.bar.dynamic_island {
+                use smooth_platform::media::Cmd;
+                f.gap(8.0);
+                if t.can_prev {
+                    f.add(30.0, |ui, r| {
+                        ui.icon_button(r.center(28.0, 28.0), g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
+                    });
+                }
+                f.add(32.0, |ui, r| {
+                    ui.out.wave = Some((r.center(24.0, 18.0), music_color(st)));
+                    ui.out.wave_pause = Some(ui.out.spots.len());
+                    ui.spot(r.center(32.0, 32.0), tr("Pause"), 16.0, Act::Media(Cmd::Toggle));
+                });
+                if t.can_next {
+                    f.add(30.0, |ui, r| {
+                        ui.icon_button(r.center(28.0, 28.0), g::NEXT, tr("Next"), Act::Media(Cmd::Next));
+                    });
+                }
+                f.gap(8.0);
+            } else {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.gap(16.0);
+            }
+        }
+        Pill::Stopwatch => {
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            f.icon(g::TIMER, 16.0, c.accent);
+            f.gap(9.0);
+            let elapsed = st.watch.elapsed(std::time::Instant::now()).as_secs() as i64;
+            f.sized(&countdown(elapsed), if elapsed >= 3600 { "8:88:88" } else { "88:88" }, 15.0, 600, c.text);
+            f.gap(8.0);
+            f.add(30.0, |ui, r| {
+                ui.icon_button(r.center(30.0, 30.0), g::PAUSE, tr("Pause"), Act::WatchToggle);
+            });
+            f.gap(8.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

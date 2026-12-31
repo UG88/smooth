@@ -1,11 +1,13 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 
-**Smooth · UG88 edition** is an independent modification of [fursonek/smooth](https://github.com/fursonek/smooth) by [UNTILGAMER (UG88)](https://github.com/UG88), modified December 30, 2026. Original work © Smooth contributors. This edition is free software under [GNU GPL version 3](LICENSE), without warranty. The original project retains its own authorship and is separate from this release.
+**Smooth · UG88 edition** is an independent modification of [fursonek/smooth](https://github.com/fursonek/smooth) by [UNTILGAMER (UG88)](https://github.com/UG88), modified December 31, 2026. Original work © Smooth contributors. This edition is free software under [GNU GPL version 3](LICENSE), without warranty. The original project retains its own authorship and is separate from this release.
 
 **[Download Smooth Setup for Windows 11 x64](https://github.com/UG88/smooth/releases/latest/download/Smooth-Setup.exe)** · [Release notes](https://github.com/UG88/smooth/releases)
 
 Changes include the Windows installer, taskbar recovery, Wi-Fi controls and QR sharing. The installer includes the source for this build, the GPL-3.0 license and third-party notices. Choose **Source code and licenses** in Setup to extract them. To rebuild the installer from the extracted directory, run `./package.ps1` in PowerShell 7 with Rust stable MSVC, Visual Studio C++ build tools and the Windows SDK installed. The output is `out\Smooth Setup.exe`.
+
+The bar uses the lowest-cost physical Ethernet or Wi-Fi default route and falls back to the Windows connection profile. Ethernet wins a tie. When Ethernet is active, the main tile opens Ethernet settings. Use the Wi-Fi icon beside it for wireless networks. Tools also keeps separate Ethernet and Wi-Fi shortcuts.
 
 In Quick settings, the Wi-Fi tile opens the Windows network picker by default. Use the arrow or right-click the tile to open Smooth's Wi-Fi panel. **Wi-Fi settings** and **Location settings** lead to Windows. **Saved networks** has its own page.
 
@@ -19,7 +21,7 @@ For a saved password, choose **Password & QR** or open a saved profile. In Windo
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **Version 0.5.2 · Early release.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
+> **Version 0.5.3 · Early release.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
 > far. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
@@ -35,12 +37,29 @@ sides.
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
 three speeds.
 
-**The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+**Dynamic Island** places the pill at the top centre when the bar is at the bottom. Moving the bar to the top puts the pill at the bottom.
+Hover briefly to preview Home, move away to dismiss it, or click to keep it open. In **Settings → Bar**, you can turn off hover,
+choose whether an idle island becomes a thin handle over maximised windows, or turn off Dynamic Island to return the pill to the bar.
+The idle island is a translucent, shadowless handle. It becomes thinner over maximised windows when **Slim when maximised** is enabled. A paused player has a compact resume button. During playback, hover over the sound bars to reveal Pause, or click the bars directly.
+The island uses Smooth's existing window and events and has no separate background service.
+
+- **Music** offers playback, seeking, ten-second skips and player switching when the player supports them. Volume, mute and output controls use Windows audio.
+- **Clock** includes timer presets, focus sessions and stopwatch laps. Tap + while running to record a lap. Reset clears the laps.
+- **Tools** shows CPU, RAM, network speed and configured weather. You can also take a screenshot, pick a colour, toggle Smooth's Do not disturb or adjust supported displays.
+- **Notes** saves short entries in `quick-notes.json` in the local Smooth data folder. Copy sends a note to the Windows clipboard.
+
+Timer, focus and event alarms ring for four seconds. Dismiss stops playback immediately. **+5 min** snoozes an alert until five minutes later while Smooth stays open. Cancel a snooze from Clock.
+
+**The pill** shows music, a stopwatch, a countdown, upcoming events, notifications and volume changes. Open Home for these controls.
 
 - player with seeking, timer and focus mode;
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+
+The stopwatch uses elapsed time and can be paused, resumed or reset after pausing. Turn it off in **Settings → Home panel**.
+**Settings → Notifications → Sounds** has previews and switches for the stopwatch, timer and focus, calendar events, and app notifications.
+Timed calendar reminders sound at the start of an event while Smooth is running. Untimed entries and all-day events stay quiet.
+Focus and Do not disturb silence alerts. App notification sounds start off to avoid repeating Windows sounds.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.

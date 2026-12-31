@@ -228,6 +228,19 @@ pub enum Poke {
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
 
+/// Keep both visuals in place so a hover never resizes the island or restarts audio metering.
+struct WavePause {
+    icon: Layer,
+    hovered: bool,
+    focused: bool,
+}
+
+impl WavePause {
+    fn shown(&self) -> bool {
+        self.hovered || self.focused
+    }
+}
+
 /// One content of the glass. When the content becomes something else, a new page fades in.
 pub struct Page {
     root: ContainerVisual,
@@ -240,6 +253,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    wave_pause: Option<WavePause>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -269,6 +283,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            wave_pause: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -375,6 +390,28 @@ impl Page {
                 if let Some(w) = self.wave.take() {
                     self.drop_part(&w.2.visual);
                 }
+            }
+        }
+        if let (Some(i), Some((_, _, wave))) = (self.out.wave_pause, &self.wave) {
+            let r = self.out.spots[i].r;
+            if self.wave_pause.is_none() {
+                let icon = cx.gfx.layer()?;
+                icon.visual.SetOpacity(0.0)?;
+                kids.InsertAtTop(&icon.visual)?;
+                self.wave_pause = Some(WavePause { icon, hovered: false, focused: false });
+            }
+            if let Some(button) = &self.wave_pause {
+                let at = px(r, k);
+                button.icon.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
+                button.icon.paint(r.w, r.h, k, |p| p.icon(crate::ui::g::PAUSE, p.area(), 15.0, pal.text))?;
+                if button.shown() {
+                    wave.visual.SetOpacity(0.0)?;
+                }
+            }
+        } else if let Some(button) = self.wave_pause.take() {
+            self.drop_part(&button.icon.visual);
+            if let Some((_, _, wave)) = &self.wave {
+                fade(&wave.visual, None, 1.0, Duration::ZERO, Duration::ZERO)?;
             }
         }
         match self.out.marquee.clone() {
@@ -636,7 +673,31 @@ impl Page {
         })
     }
 
+    fn reveal_pause(&mut self, cx: &Cx, p: Option<Place>, keyboard: bool) -> Result<()> {
+        let (Some(button), Some((_, _, wave)), Some(i)) = (&mut self.wave_pause, &self.wave, self.out.wave_pause) else { return Ok(()) };
+        let before = button.shown();
+        let on = p == Some(Place::Chrome(i));
+        if keyboard {
+            button.focused = on;
+        } else {
+            button.hovered = on;
+        }
+        if before != button.shown() {
+            let time = cx.motion.content_in().mul_f32(0.6);
+            let opacity = if button.shown() { 1.0 } else { 0.0 };
+            fade(&wave.visual, None, 1.0 - opacity, time, Duration::ZERO)?;
+            fade(&button.icon.visual, None, opacity, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn pause_visible(&self) -> bool {
+        self.wave_pause.as_ref().is_some_and(WavePause::shown)
+    }
+
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
+        self.reveal_pause(cx, p, false)?;
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
@@ -675,6 +736,7 @@ impl Page {
 
     /// The frame that shows where the keyboard is.
     pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
+        self.reveal_pause(cx, p, true)?;
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
         }
@@ -764,6 +826,7 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
+        glass.decorate(views::decoration(cx.st, what), Duration::ZERO)?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -775,6 +838,7 @@ impl Surface {
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
+        self.glass.decorate(views::decoration(cx.st, what), cx.motion.content_out())?;
         let key = views::key(cx.st, what);
         let same = self.key == key && (self.what == *what || views::flows(&self.what, what));
         let other = self.what != *what;
@@ -820,6 +884,7 @@ impl Surface {
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
         self.glass.style(style, &cx.st.pal)?;
+        self.glass.decorate(views::decoration(cx.st, &self.what), Duration::ZERO)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }

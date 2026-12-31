@@ -47,13 +47,14 @@ fn list_content(st: &State, t: Tab) -> f32 {
 fn layout(st: &State, ctx: Ctx) -> Layout {
     let h = &st.cfg.home;
     let on = tab(st);
-    let fixed = 2.0 * PAD + 50.0 + 12.0 + if h.calendar { ENTRY + GAP } else { 0.0 };
+    let island = st.cfg.bar.dynamic_island;
+    let fixed = 2.0 * PAD + 50.0 + 12.0 + if h.calendar { ENTRY + GAP } else { 0.0 } + if island { super::island::NAV } else { 0.0 };
     let calendar = if h.calendar { 34.0 + 22.0 + weeks(st) as f32 * 40.0 + GAP + st.event_count(st.day).max(1) as f32 * 40.0 } else { 0.0 };
     let media = if h.media && st.track.is_some() { 116.0 + 10.0 } else { 0.0 };
-    let timer = if h.timer { 52.0 + 10.0 } else { 0.0 };
+    let timer = (u8::from(h.timer) + u8::from(h.stopwatch)) as f32 * (52.0 + 10.0);
     let top = media + timer + if on.is_some() { 36.0 + 10.0 + 10.0 } else { 0.0 };
     let wanted = fixed + calendar + top + if on.is_some() { LIST } else { 0.0 };
-    let height = wanted.min(ctx.h - 24.0);
+    let height = wanted.min(ctx.h - if island { crate::layout::STRIP + 12.0 } else { 24.0 });
     // First shorten the existing scrollable list, leaving room for its
     // empty state and the to-do editor.
     let room = height - fixed - calendar;
@@ -72,31 +73,60 @@ fn layout(st: &State, ctx: Ctx) -> Layout {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    (W, layout(st, ctx).height)
+    let height = if st.cfg.bar.dynamic_island && st.island_page != IslandPage::Home {
+        (2.0 * PAD + 62.0 + super::island::NAV + super::island::height(st, ctx)).min(ctx.h - crate::layout::STRIP - 12.0)
+    } else {
+        layout(st, ctx).height
+    };
+    (W, height)
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let plan = layout(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
-    let set = head.cut_right(36.0);
-    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    if let Some(r) = st.update.newer() {
-        let b = head.cut_right(36.0).center(30.0, 30.0);
-        ui.p.fill(b, 15.0, c.accent.alpha(0.18));
-        ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent);
-        ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
-        head.cut_right(8.0);
+    if st.alarm.is_some() {
+        super::bar::alarm(ui, head);
+    } else {
+        if st.cfg.bar.dynamic_island {
+            ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+        }
+        let set = head.cut_right(36.0);
+        ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+        if let Some(r) = st.update.newer() {
+            let b = head.cut_right(36.0).center(30.0, 30.0);
+            ui.p.fill(b, 15.0, c.accent.alpha(0.18));
+            ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent);
+            ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
+            head.cut_right(8.0);
+        }
+        if st.cfg.bar.dynamic_island {
+            ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::VOLUME[3], tr("Quick settings"), Act::Open(What::Quick(Quick::Main)));
+            if st.cfg.feeds.clipboard {
+                ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::PASTE, tr("Clipboard"), Act::Open(What::Clips));
+            }
+            ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::SEARCH, tr("Start"), Act::Open(What::Start));
+            head.cut_right(10.0);
+        }
+        let time = st.clock(minutes(st.now));
+        if st.cfg.bar.dynamic_island {
+            ui.text(&time, rect(head.x, head.y, head.w, 28.0), 22.0, 600, c.text);
+        } else {
+            let w = ui.p.measure(&time, 30.0, 600) + 6.0;
+            ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
+            head.cut_right(10.0);
+            ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
+        }
+        ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
     }
-    let time = st.clock(minutes(st.now));
-    let w = ui.p.measure(&time, 30.0, 600) + 6.0;
-    ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
-    head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
-    ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
-
+    if st.cfg.bar.dynamic_island {
+        super::island::nav(ui, a.cut_top(super::island::NAV));
+        if st.island_page != IslandPage::Home {
+            return super::island::panel(ui, a);
+        }
+    }
+    let plan = layout(st, ui.ctx);
     let entry = st.cfg.home.calendar.then(|| {
         let field = a.cut_bottom(ENTRY);
         a.cut_bottom(GAP);
@@ -121,7 +151,7 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
-fn add_field(ui: &mut Ui, field: Rect, f: Field, hint: &str) {
+pub(super) fn add_field(ui: &mut Ui, field: Rect, f: Field, hint: &str) {
     let st = ui.st;
     let text = st.draft(f).trim();
     if text.is_empty() {
@@ -132,15 +162,18 @@ fn add_field(ui: &mut Ui, field: Rect, f: Field, hint: &str) {
     ui.p.fill(field, 14.0, if st.field == Some(f) { c.raised } else { c.well });
     let mut editor = field;
     let add = editor.cut_left(40.0);
-    let entry = smooth_core::quickadd::parse(text, st.today());
-    let spot = ui.spot(if entry.is_some() { editor } else { field }, hint, 14.0, Act::Field(f));
+    let label = if f == Field::Jot {
+        Some(tr("Save note"))
+    } else {
+        smooth_core::quickadd::parse(text, st.today()).map(|entry| if f == Field::Agenda || entry.minutes.is_some() { tr("Add event") } else { tr("Add a to-do") })
+    };
+    let spot = ui.spot(if label.is_some() { editor } else { field }, hint, 14.0, Act::Field(f));
     spot.role = Role::Field;
     spot.glow = None;
     editor.cut_right(14.0);
     // Match the centre of the icon in the empty field.
     let button = add.center(28.0, 28.0).offset(3.0, 0.0);
-    if let Some(entry) = entry {
-        let label = if f == Field::Agenda || entry.minutes.is_some() { tr("Add event") } else { tr("Add a to-do") };
+    if let Some(label) = label {
         ui.p.fill(button, 14.0, c.accent);
         ui.p.icon(g::ADD, button, 15.0, c.on_accent);
         ui.spot(add, label, 14.0, Act::Submit(f)).tip = Some(label.into());
@@ -164,6 +197,10 @@ fn sections(ui: &mut Ui, mut a: Rect, plan: &Layout) {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
     }
+    if h.stopwatch {
+        stopwatch(ui, a.cut_top(52.0));
+        a.cut_top(10.0);
+    }
     if let Some(on) = tab(st) {
         let items: Vec<_> = tabs(st)
             .into_iter()
@@ -180,8 +217,8 @@ fn sections(ui: &mut Ui, mut a: Rect, plan: &Layout) {
         a.cut_top(10.0);
         let mut list = a.cut_top(plan.list);
         if on == Tab::Todo {
-            add_field(ui, list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"));
-            list.cut_bottom(6.0);
+            add_field(ui, list.cut_top(36.0), Field::Todo, tr("Add a to-do"));
+            list.cut_top(6.0);
         }
         let rows = rows(st, on);
         if rows == 0 {
@@ -203,7 +240,7 @@ fn sections(ui: &mut Ui, mut a: Rect, plan: &Layout) {
     }
 }
 
-fn media(ui: &mut Ui, r: Rect) {
+pub(super) fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
@@ -259,7 +296,42 @@ fn media(ui: &mut Ui, r: Rect) {
     }
 }
 
-fn timer(ui: &mut Ui, r: Rect) {
+pub(super) fn stopwatch(ui: &mut Ui, r: Rect) {
+    let (watch, c) = (&ui.st.watch, ui.c);
+    let elapsed = watch.elapsed(std::time::Instant::now());
+    let running = watch.since.is_some();
+    let (glyph, action) = if running {
+        (g::PAUSE, tr("Pause"))
+    } else if elapsed.is_zero() {
+        (g::PLAY, tr("Start"))
+    } else {
+        (g::PLAY, tr("Resume"))
+    };
+    ui.card(r);
+    let mut a = r.inset(10.0, 9.0);
+    ui.p.icon(g::TIMER, a.cut_left(24.0), 16.0, if running { c.accent } else { c.dim });
+    a.cut_left(6.0);
+    let reset = a.cut_right(34.0);
+    if running && ui.st.cfg.bar.dynamic_island {
+        ui.icon_button(reset, g::ADD, tr("Record lap"), Act::Lap);
+    } else if !elapsed.is_zero() && !running {
+        ui.icon_button(reset, g::RESTART, tr("Reset stopwatch"), Act::WatchReset);
+    } else {
+        ui.p.icon(g::RESTART, reset, 15.0, c.faint);
+    }
+    a.cut_right(4.0);
+    ui.button(a.cut_right(102.0), Some(glyph), action, Kind::Normal, Act::WatchToggle).detail = tr("Stopwatch").into();
+    a.cut_right(12.0);
+    let mut time = countdown(elapsed.as_secs() as i64);
+    if !running && !elapsed.is_zero() {
+        time.push_str(&format!(".{:02}", elapsed.subsec_millis() / 10));
+    }
+    let w = ui.p.measure(&time, 19.0, 600) + 4.0;
+    ui.right(&time, a.cut_right(w), 19.0, 600, c.text);
+    ui.text(tr("Stopwatch"), a, 13.0, 500, c.dim);
+}
+
+pub(super) fn timer(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     ui.card(r);
     let mut a = r.inset(10.0, 9.0);
@@ -315,6 +387,9 @@ pub fn ago(st: &State, utc: i64) -> String {
 }
 
 pub fn body(ui: &mut Ui) {
+    if ui.st.cfg.bar.dynamic_island && ui.st.island_page != IslandPage::Home {
+        return super::island::body(ui, ui.p.area());
+    }
     let plan = layout(ui.st, ui.ctx);
     let mut a = ui.p.area();
     if plan.scroll.is_some() {

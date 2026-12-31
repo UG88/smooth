@@ -4,7 +4,9 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
-use smooth_platform::net::Net;
+use smooth_platform::net::{Net, Transport};
+
+pub(super) const ETHERNET_SETTINGS: &str = "ms-settings:network-ethernet";
 use smooth_platform::power::Mode;
 use std::rc::Rc;
 
@@ -15,7 +17,7 @@ const TRAY_COLS: usize = 8;
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| !i.hidden && !i.of_windows() && i.image.is_some()).map(|(i, _)| i).collect()
 }
-fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
+pub(super) fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor).or(st.screens.first())
 }
 
@@ -87,6 +89,7 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
     let toggle = matches!(act, Act::Wifi(_) | Act::Bluetooth(_) | Act::Mute);
     let networks = matches!(&more, Some(Act::Open(What::Quick(Quick::Wifi))));
+    let wired = networks && glyph == g::ETHERNET;
     let (main, arrow_area, caption) = wifi_tile(r);
     if networks {
         ui.p.fill(rect(main.right(), r.y + 14.0, 1.0, r.h - 28.0), 0.5, c.dim.alpha(0.4));
@@ -94,7 +97,7 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     let s = ui.spot(if networks { main } else { r }, &format!("{title}: {sub}"), 17.0, act);
     if networks {
         s.tip = Some(format!("{title} · {sub}"));
-        s.detail = tr("Available networks").into();
+        s.detail = if wired { tr("Ethernet settings") } else { tr("Available networks") }.into();
         s.alt = Act::Open(What::Quick(Quick::Wifi));
     }
     if toggle {
@@ -108,7 +111,7 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     if let Some(m) = more {
         let b = a.cut_right(22.0);
         let hit = if networks { arrow_area } else { rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h) };
-        ui.p.icon(g::RIGHT, if networks { arrow_area } else { b }, 11.0, c.dim);
+        ui.p.icon(if wired { g::WIFI[4] } else { g::RIGHT }, if networks { arrow_area } else { b }, if wired { 14.0 } else { 11.0 }, c.dim);
         let label = if networks { tr("Wi-Fi settings") } else { tr("more") };
         let arrow = ui.spot(hit, &format!("{title}: {label}"), 17.0, m);
         if networks {
@@ -141,7 +144,7 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
-fn wifi_status(n: &Net) -> (&str, char) {
+pub(super) fn wifi_status(n: &Net) -> (&str, char) {
     if n.wifi == Some(false) {
         (tr("Off"), g::WIFI[0])
     } else if n.wireless {
@@ -170,10 +173,15 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
-    let (name, glyph) = wifi_status(n);
     let details = Act::Open(What::Quick(Quick::Wifi));
-    let networks = if st.cfg.general.live_wifi { details.clone() } else { Act::Url(crate::wifi::PICKER.into()) };
-    wide(ui, row[0], glyph, "Wi-Fi", name, n.wifi == Some(true), networks, Some(details));
+    if n.primary == Transport::Ethernet {
+        let sub = if n.online { tr("Connected") } else { tr("No internet") };
+        wide(ui, row[0], g::ETHERNET, "Ethernet", sub, true, Act::Url(ETHERNET_SETTINGS.into()), Some(details));
+    } else {
+        let (name, glyph) = wifi_status(n);
+        let networks = if st.cfg.general.live_wifi { details.clone() } else { Act::Url(crate::wifi::PICKER.into()) };
+        wide(ui, row[0], glyph, "Wi-Fi", name, n.wifi == Some(true), networks, Some(details));
+    }
     let bt = n.bluetooth.unwrap_or(false);
     let sub = match n.devices.iter().find(|d| d.connected) {
         _ if n.bluetooth.is_none() => tr("Not available"),

@@ -87,6 +87,16 @@ impl Page {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IslandPage {
+    #[default]
+    Home,
+    Music,
+    Clock,
+    Tools,
+    Notes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Stash,
@@ -96,6 +106,7 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    Jot,
     Search,
     Todo,
     Agenda,
@@ -138,6 +149,13 @@ pub type Change = Rc<dyn Fn(&mut Config)>;
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    IslandPage(IslandPage),
+    Lap,
+    DeleteJot(usize),
+    CopyJot(usize),
+    SkipSeconds(i32),
+    Alarm(bool),
+    CancelSnooze(usize),
     None,
     Open(What),
     Toggle(What),
@@ -163,6 +181,9 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
+    WatchToggle,
+    WatchReset,
+    PreviewSound(crate::sounds::Cue),
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -248,6 +269,27 @@ impl Timer {
     }
 }
 
+/// Elapsed time is derived from a monotonic clock, with no tick counter to drift.
+#[derive(Default)]
+pub struct Stopwatch {
+    pub laps: Vec<Duration>,
+    pub since: Option<Instant>,
+    pub saved: Duration,
+}
+impl Stopwatch {
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        self.saved + self.since.map_or(Duration::ZERO, |start| now.saturating_duration_since(start))
+    }
+    pub fn toggle(&mut self, now: Instant) {
+        if self.since.is_some() {
+            self.saved = self.elapsed(now);
+            self.since = None;
+        } else {
+            self.since = Some(now);
+        }
+    }
+}
+
 /// Something the pill says for a few seconds.
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -263,6 +305,12 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+}
+#[derive(Clone, Debug)]
+pub struct Alarm {
+    pub title: String,
+    pub body: String,
+    pub cue: crate::sounds::Cue,
 }
 
 /// What is known about new versions.
@@ -314,6 +362,7 @@ pub struct Shot {
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
+    Alarm,
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
@@ -321,6 +370,7 @@ pub enum Pill {
     Shot,
     Code,
     Timer,
+    Stopwatch,
     Media,
     Next(usize),
     Idle,
@@ -394,6 +444,11 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub watch: Stopwatch,
+    pub island_page: IslandPage,
+    pub jots: Option<Vec<String>>,
+    pub alarm: Option<Alarm>,
+    pub snoozed: Vec<(Instant, Alarm)>,
 
     // The interface itself.
     pub tab: Tab,
@@ -476,6 +531,11 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            watch: Stopwatch::default(),
+            island_page: IslandPage::Home,
+            jots: None,
+            alarm: None,
+            snoozed: vec![],
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -550,7 +610,9 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if self.alarm.is_some() {
+            Pill::Alarm
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -561,6 +623,8 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
+        } else if self.cfg.home.stopwatch && self.watch.since.is_some() {
+            Pill::Stopwatch
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some(i) = self.next_event() {
@@ -593,7 +657,21 @@ impl State {
     }
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {
-        self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
+        self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + if self.cfg.bar.dynamic_island { 300 } else { 3600 })
+    }
+    /// Calendar feeds use local seconds. An untimed quick-add is stored as midnight.
+    pub fn due_events(&self) -> Vec<&str> {
+        let due = |start: i64| start.div_euclid(60) == self.now.div_euclid(60);
+        let mut names: Vec<_> = self
+            .own
+            .iter()
+            .filter(|e| e.start.rem_euclid(86400) != 0 && due(e.start))
+            .map(|e| e.title.as_str())
+            .chain(self.events.iter().filter(|e| !e.all_day && due(e.start)).map(|e| e.title.as_str()))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
     pub fn calendar_step(&self, forward: bool) -> Date {
         let step = if forward { 1 } else { -1 };
@@ -639,6 +717,34 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopwatch_keeps_elapsed_time_without_counting_pauses() {
+        let mut watch = Stopwatch::default();
+        let at = Instant::now();
+        watch.toggle(at);
+        watch.toggle(at + Duration::from_millis(345));
+        assert_eq!(watch.elapsed(at + Duration::from_secs(80)), Duration::from_millis(345));
+        watch.toggle(at + Duration::from_secs(90));
+        assert_eq!(watch.elapsed(at + Duration::from_secs(92)), Duration::from_millis(2345));
+    }
+    #[test]
+    fn only_timed_current_minute_events_ring() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let day = Date::new(2026, 12, 30);
+        st.now = day.at(630) + 12;
+        st.day = day.add(-5);
+        st.own = vec![OwnEvent { title: "Call".into(), start: day.at(630) }, OwnEvent { title: "Note".into(), start: day.at(0) }];
+        st.events = vec![
+            Event { title: "Call".into(), place: String::new(), start: day.at(630), end: day.at(670), all_day: false },
+            Event { title: "Visit".into(), place: String::new(), start: day.at(630), end: day.at(680), all_day: false },
+            Event { title: "Holiday".into(), place: String::new(), start: day.at(0), end: day.add(1).at(0), all_day: true },
+        ];
+        assert_eq!(st.due_events(), ["Call", "Visit"]);
+        st.now += 60;
+        assert!(st.due_events().is_empty());
+        st.now = day.at(0);
+        assert!(st.due_events().is_empty());
+    }
     #[test]
     fn calendar_moves_one_period_even_across_empty_dates() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });

@@ -326,6 +326,10 @@ pub fn elevated(pid: u32) -> bool {
     }
 }
 
+pub fn maximized(h: isize) -> bool {
+    unsafe { IsZoomed(hwnd(h)).as_bool() }
+}
+
 fn desktop_frame(style: WINDOW_STYLE) -> bool {
     // Frameless apps can still maximize or have a resize border. A caption
     // alone is not a reliable way to recognise an ordinary desktop window.

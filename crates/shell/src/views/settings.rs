@@ -1,6 +1,7 @@
 //! Settings. Each page is a list of rows; every change applies at once.
 use super::bar::{limit, utc};
 use super::welcome::mark;
+use crate::sounds::Cue;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
@@ -114,6 +115,15 @@ impl List<'_, '_, '_> {
     fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
+    fn sound(&mut self, title: &str, on: bool, f: fn(&mut Config), cue: Cue) {
+        if let Some(mut q) = self.row(title, "", 94.0) {
+            self.ui.toggle(q.cut_right(44.0), on, title, Act::Set(Rc::new(f)));
+            q.cut_right(8.0);
+            if on {
+                self.ui.icon_button(q.cut_right(34.0).center(32.0, 32.0), g::PLAY, tr("Preview sound"), Act::PreviewSound(cue)).detail = title.into();
+            }
+        }
+    }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(q) = self.row(title, sub, 44.0) {
             self.ui.toggle(q, on, title, act);
@@ -222,6 +232,16 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            l.section(tr("Pill"));
+            let position = match cfg.bar.edge {
+                Edge::Bottom => tr("Top centre, opposite the bottom bar"),
+                Edge::Top => tr("Bottom centre, opposite the top bar"),
+            };
+            l.toggle(tr("Dynamic Island"), position, cfg.bar.dynamic_island, |c| c.bar.dynamic_island ^= true);
+            if cfg.bar.dynamic_island {
+                l.toggle(tr("Open on hover"), tr("Click to keep the panel open"), cfg.bar.island_hover, |c| c.bar.island_hover ^= true);
+                l.toggle(tr("Slim when maximised"), tr("Show a thin handle when the island is idle"), cfg.bar.island_slim, |c| c.bar.island_slim ^= true);
+            }
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -253,6 +273,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
+            l.toggle(tr("Stopwatch"), "", cfg.home.stopwatch, |c| c.home.stopwatch ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
@@ -277,6 +298,13 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Sounds"), tr("Silent during focus and Do not disturb"), cfg.alerts.sounds, |c| c.alerts.sounds ^= true);
+            if cfg.alerts.sounds {
+                l.sound(tr("Stopwatch"), cfg.alerts.stopwatch_sounds, |c| c.alerts.stopwatch_sounds ^= true, Cue::Start);
+                l.sound(tr("Timer and focus"), cfg.alerts.timer_sounds, |c| c.alerts.timer_sounds ^= true, Cue::Timer);
+                l.sound(tr("Calendar events"), cfg.alerts.event_sounds, |c| c.alerts.event_sounds ^= true, Cue::Event);
+                l.sound(tr("App notifications"), cfg.alerts.message_sounds, |c| c.alerts.message_sounds ^= true, Cue::Message);
+            }
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);

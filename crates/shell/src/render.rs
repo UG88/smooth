@@ -40,6 +40,9 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if has("top-bar") {
+            st.cfg.bar.edge = smooth_core::config::Edge::Top;
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
@@ -66,7 +69,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, name == "dynamic-slim")?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -82,7 +85,34 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
-        "bar" => return Some(vec![]),
+        "bar" => {
+            st.cfg.bar.dynamic_island = false;
+            return Some(vec![]);
+        }
+        "dynamic-island" | "dynamic-slim" => {
+            st.track = None;
+            st.timer = None;
+            st.code = None;
+            st.events.clear();
+            st.agents = None;
+            What::Island(Island::Pill)
+        }
+        "island-music" | "island-tools" | "island-clock" | "island-notes" => {
+            st.island_page = match name {
+                "island-music" => IslandPage::Music,
+                "island-tools" => IslandPage::Tools,
+                "island-clock" => {
+                    st.watch.laps = vec![Duration::from_millis(13205), Duration::from_millis(29432)];
+                    st.watch.saved = Duration::from_secs(42);
+                    IslandPage::Clock
+                }
+                _ => {
+                    st.jots = Some(vec!["Check the new layout".into(), "Pick up groceries".into()]);
+                    IslandPage::Notes
+                }
+            };
+            What::Home
+        }
         "home" => What::Home,
         "home-add" => {
             st.day = st.today().add(1);
@@ -150,9 +180,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
+        "ethernet" | "quick-ethernet" | "tools-ethernet" => {
+            st.net.primary = os::net::Transport::Ethernet;
+            match name {
+                "ethernet" => What::Island(Island::Status),
+                "quick-ethernet" => What::Quick(Quick::Main),
+                _ => {
+                    st.island_page = IslandPage::Tools;
+                    What::Home
+                }
+            }
+        }
         "quick" => What::Quick(Quick::Main),
         "quick-wifi" | "quick-wifi-long" => {
-            st.net.name = if name == "quick-wifi" { "Home88@wifi_5" } else { "Lighthouse Guest Network 5GHz" }.into();
+            st.net.name = if name == "quick-wifi" { "Lighthouse 5G" } else { "Lighthouse Guest Network 5GHz" }.into();
             What::Quick(Quick::Main)
         }
         "wifi" => What::Quick(Quick::Wifi),
@@ -175,11 +216,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
-                if mode != "music" {
+                if mode == "paused" {
+                    st.track.as_mut()?.playing = false;
+                    st.events.clear();
+                } else if mode != "music" {
                     st.track = None;
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
+                    "alarm" => st.alarm = Some(Alarm { title: "Time is up".into(), body: "5 minutes".into(), cue: crate::sounds::Cue::Timer }),
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
@@ -353,10 +398,18 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    for i in (1..=14).rev() {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+fn glass(p: &mut Painter, st: &State, r: Rect, what: &What) {
+    use smooth_compose::glass::Decoration;
+    let radius = views::radius(what, r.h);
+    let decoration = views::decoration(st, what);
+    if decoration == Decoration::ContentOnly {
+        return;
+    }
+    if decoration == Decoration::Panel {
+        for i in (1..=14).rev() {
+            let g = i as f32 * 1.6;
+            p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        }
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim);
@@ -378,7 +431,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+                let step = r.w / 5.0;
+                let width = step * 0.62;
+                p.fill(rect(r.x + (i as f32 + 0.5) * step - width / 2.0, r.cy() - h / 2.0, width, h), width / 2.0, c);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
@@ -408,13 +463,13 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, slim: bool) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
-            let s = views::size(st, sh, ctx, x);
+            let s = if slim { views::bar::SLIM_HANDLE } else { views::size(st, sh, ctx, x) };
             (s.0 + 80.0, s.1 + 80.0)
         }
     };
@@ -430,13 +485,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    glass(p, st, r, &what);
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, st, r, x);
                 view(p, st, ctx, x, r);
             }
         }
@@ -607,6 +662,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.net = os::net::Net {
         nearby: os::net::Nearby::Idle,
         online: true,
+        primary: os::net::Transport::Wifi,
+        wifi_online: true,
         name: "Lighthouse".into(),
         wireless: true,
         bars: 3,

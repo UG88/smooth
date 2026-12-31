@@ -162,6 +162,10 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// Move the existing pill to the edge opposite the bar.
+    pub dynamic_island: bool,
+    pub island_hover: bool,
+    pub island_slim: bool,
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -181,6 +185,7 @@ pub struct Bar {
 pub struct Home {
     pub media: bool,
     pub timer: bool,
+    pub stopwatch: bool,
     pub stash: bool,
     pub todo: bool,
     pub notifications: bool,
@@ -209,6 +214,11 @@ pub struct SearchCfg {
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
+    pub sounds: bool,
+    pub stopwatch_sounds: bool,
+    pub timer_sounds: bool,
+    pub event_sounds: bool,
+    pub message_sounds: bool,
     pub in_pill: bool,
     pub codes: bool,
     pub seconds: u32,
@@ -288,6 +298,9 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
+            dynamic_island: true,
+            island_hover: true,
+            island_slim: true,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             hide: Hide::Never,
@@ -303,7 +316,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stopwatch: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -318,7 +331,20 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            sounds: true,
+            stopwatch_sounds: true,
+            timer_sounds: true,
+            event_sounds: true,
+            message_sounds: false,
+            in_pill: true,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {
@@ -413,6 +439,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn island_defaults_and_opt_out_survive_config_changes() {
+        for c in [Config::default(), Config::parse("[bar]\nedge = \"bottom\"\n")] {
+            assert!(c.bar.dynamic_island && c.bar.island_hover && c.bar.island_slim);
+        }
+        let c = Config::parse("[bar]\ndynamic_island = false\nisland_hover = false\nisland_slim = false");
+        let b = Config::parse(&toml::to_string_pretty(&c).unwrap()).bar;
+        assert!(!b.dynamic_island && !b.island_hover && !b.island_slim);
+    }
     #[test]
     fn round_trip() {
         let mut c = Config::default();

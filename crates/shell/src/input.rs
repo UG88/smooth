@@ -90,6 +90,9 @@ impl App {
         if self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
             return;
         }
+        if self.st.cfg.bar.dynamic_island && self.depth(&self.screens[n]).is_none_or(|d| d > self.screens[n].edge_pixels()) {
+            return;
+        }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
         self.screens[n].touched(&self.st, self.motion, x);
         self.after(Tick::Reveal, 30);
@@ -217,7 +220,9 @@ impl App {
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
-        self.pointer = at.map(|(x, y)| (win, x, y));
+        let pointer = at.map(|(x, y)| (win, x, y));
+        let stationary = self.pointer == pointer;
+        self.pointer = pointer;
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
@@ -251,7 +256,24 @@ impl App {
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Opening the switcher under a stationary pointer also generates WM_MOUSEMOVE.
         // Only an explicit press may override the keyboard selection.
+        // Play changes the compact button into a wider track. Its title may now be
+        // under the stationary pointer. That resize is not a request to open Home.
+        if stationary
+            && matches!(was, Some((w,Slot::Bar(Island::Pill),_)) if w==win)
+            && matches!(hit, Some((_, Slot::Bar(Island::Pill), _)))
+            && matches!(spot.as_ref().map(|s| &s.act), Some(Act::Toggle(What::Home)))
+            && self.st.cfg.bar.dynamic_island
+            && self.st.pill() == Pill::Media
+            && self.panel().is_none()
+        {
+            self.hide_tip();
+            return;
+        }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
+    }
+
+    fn island_preview(&self, slot: Slot, act: &Act) -> bool {
+        self.st.cfg.bar.dynamic_island && self.st.cfg.bar.island_hover && slot == Slot::Bar(Island::Pill) && matches!(act, Act::Toggle(What::Home)) && self.shown.panel.is_none() && !self.game
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
@@ -264,7 +286,9 @@ impl App {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
         };
-        if self.soft {
+        if hit.zip(spot.as_ref()).is_some_and(|((_, slot, _), (act, _))| self.island_preview(slot, act)) {
+            self.after(Tick::Tip, 300);
+        } else if self.soft {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i))));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
@@ -276,7 +300,7 @@ impl App {
                 _ if over_it => self.cancel(Tick::Unhover),
                 _ => self.after(Tick::Unhover, 260),
             }
-            if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
+            if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) && !(self.st.cfg.bar.dynamic_island && self.panel() == Some(&What::Home)) {
                 self.after(Tick::Tip, rest);
             }
         } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
@@ -301,6 +325,11 @@ impl App {
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
+        if self.island_preview(slot, &s.act) && !self.covered.contains(&mon) {
+            self.st.day = self.st.today();
+            self.cancel(Tick::Unhover);
+            return self.open_soft(What::Home, mon, r);
+        }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
             if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
@@ -363,6 +392,9 @@ impl App {
             }
         }
         let Some((slot, place)) = hit else { return };
+        if button == Button::Left && self.soft && self.st.cfg.bar.dynamic_island && slot == Slot::Bar(Island::Pill) && self.panel() == Some(&What::Home) {
+            self.keep_open(h);
+        }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
@@ -602,7 +634,7 @@ impl App {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
         // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && !crate::layout::detached(&self.st, b.0) && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
@@ -1137,9 +1169,7 @@ impl App {
     fn keep_open(&mut self, h: isize) {
         self.soft = false;
         self.cancel(Tick::Unhover);
-        if !self.run.hands_off {
-            win::focus(h);
-        }
+        self.focus_panel(h);
     }
 
     // Dragging from other programs.

@@ -8,6 +8,7 @@ use windows::Devices::Enumeration::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::{IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211};
 use windows::Win32::NetworkManagement::WiFi::*;
 
 /// These are saved Windows profile names, not a scan of nearby access points.
@@ -156,10 +157,22 @@ pub struct Bluetooth {
     pub connected: bool,
     pub battery: Option<u8>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Transport {
+    #[default]
+    Offline,
+    Wifi,
+    Ethernet,
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
+    /// Windows' preferred connection can differ from the associated Wi-Fi network.
+    pub primary: Transport,
     pub online: bool,
-    /// Name of the connection; the network's name on Wi-Fi.
+    pub wifi_online: bool,
+    /// Wi-Fi profile only, including a local connection alongside Ethernet.
     pub name: String,
     pub wireless: bool,
     /// 0–4.
@@ -197,25 +210,106 @@ fn power(kind: RadioKind, on: bool) {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Connection {
+    kind: Transport,
+    online: bool,
+    name: String,
+    bars: u8,
+}
+
+fn connection(p: &ConnectionProfile) -> Option<Connection> {
+    let level = p.GetNetworkConnectivityLevel().ok()?;
+    if level == NetworkConnectivityLevel::None {
+        return None;
+    }
+    let kind = if p.IsWlanConnectionProfile().unwrap_or(false) {
+        Transport::Wifi
+    } else {
+        match p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()) {
+            Ok(IF_TYPE_ETHERNET_CSMACD) => Transport::Ethernet,
+            Ok(IF_TYPE_IEEE80211) => Transport::Wifi,
+            _ => Transport::Other,
+        }
+    };
+    let (name, bars) =
+        if kind == Transport::Wifi { (p.ProfileName().map(|s| s.to_string()).unwrap_or_default(), p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4)) } else { (String::new(), 0) };
+    Some(Connection { kind, online: level == NetworkConnectivityLevel::InternetAccess, name, bars })
+}
+
+fn apply_connections(n: &mut Net, primary: Option<Connection>, others: impl Iterator<Item = Connection>) {
+    // Only rank alternatives if Windows has no preferred profile, e.g. local-only networks.
+    let mut fallback = None;
+    let mut wifi = None;
+    for p in others {
+        if primary.is_none() {
+            let rank = |c: &Connection| (c.online, c.kind == Transport::Ethernet, c.kind == Transport::Wifi);
+            if fallback.as_ref().is_none_or(|old| rank(&p) > rank(old)) {
+                fallback = Some(p.clone());
+            }
+        }
+        if p.kind == Transport::Wifi && (wifi.is_none() || p.online) {
+            wifi = Some(p);
+        }
+    }
+    let active = primary.or(fallback);
+    n.primary = active.as_ref().map_or(Transport::Offline, |p| p.kind);
+    n.online = active.as_ref().is_some_and(|p| p.online);
+    let wifi = active.filter(|p| p.kind == Transport::Wifi).or(wifi);
+    n.wireless = wifi.is_some();
+    n.wifi_online = wifi.as_ref().is_some_and(|p| p.online);
+    n.bars = wifi.as_ref().map_or(0, |p| p.bars);
+    n.name = wifi.map(|p| p.name).unwrap_or_default();
+}
+
+fn preferred_route(routes: impl Iterator<Item = (Transport, u32)>) -> Option<Transport> {
+    routes.min_by_key(|&(kind, cost)| (cost, kind != Transport::Ethernet)).map(|(kind, _)| kind)
+}
+
+/// A tunnel can own the Windows internet profile. Resolve the physical default
+/// route without opening sockets or requesting Wi-Fi scans.
+fn physical_route() -> Option<Transport> {
+    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfEntry2, GetIpForwardTable2, GetIpInterfaceEntry, MIB_IF_ROW2, MIB_IPINTERFACE_ROW};
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::AF_UNSPEC;
+
+    let mut table = std::ptr::null_mut();
+    // SAFETY: GetIpForwardTable2 allocates NumEntries rows, released below.
+    unsafe {
+        GetIpForwardTable2(AF_UNSPEC, &mut table).ok().ok()?;
+        if table.is_null() {
+            return None;
+        }
+        let routes = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let candidates = routes.iter().filter(|r| r.DestinationPrefix.PrefixLength == 0 && r.ValidLifetime != 0).filter_map(|r| {
+            let mut adapter = MIB_IF_ROW2 { InterfaceLuid: r.InterfaceLuid, ..Default::default() };
+            GetIfEntry2(&mut adapter).ok().ok()?;
+            // HardwareInterface is the first bit in InterfaceAndOperStatusFlags.
+            if adapter.OperStatus != IfOperStatusUp || adapter.InterfaceAndOperStatusFlags._bitfield & 1 == 0 {
+                return None;
+            }
+            let kind = match adapter.Type {
+                IF_TYPE_ETHERNET_CSMACD => Transport::Ethernet,
+                IF_TYPE_IEEE80211 => Transport::Wifi,
+                _ => return None,
+            };
+            let mut ip = MIB_IPINTERFACE_ROW { InterfaceLuid: r.InterfaceLuid, Family: r.DestinationPrefix.Prefix.si_family, ..Default::default() };
+            GetIpInterfaceEntry(&mut ip).ok().ok()?;
+            (ip.Connected && !ip.DisableDefaultRoutes).then_some((kind, r.Metric.saturating_add(ip.Metric)))
+        });
+        let best = preferred_route(candidates);
+        FreeMibTable(table.cast());
+        best
+    }
+}
+
 fn status(n: &mut Net) {
-    (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
-    // A local-only Wi-Fi connection can coexist with wired Internet or a VPN.
-    let internet = NetworkInformation::GetInternetConnectionProfile().ok();
-    let wifi = || {
-        NetworkInformation::GetConnectionProfiles()
-            .ok()?
-            .into_iter()
-            .find(|p| p.IsWlanConnectionProfile().unwrap_or(false) && p.GetNetworkConnectivityLevel().is_ok_and(|v| v != NetworkConnectivityLevel::None))
-    };
-    let profile = match internet {
-        Some(p) if p.IsWlanConnectionProfile().unwrap_or(false) => Some(p),
-        other => wifi().or(other),
-    };
-    let Some(p) = profile else { return };
-    n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
-    n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
-    n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
-    n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    let primary = NetworkInformation::GetInternetConnectionProfile().ok().and_then(|p| connection(&p));
+    let others = if primary.as_ref().is_some_and(|p| p.kind == Transport::Wifi) { None } else { NetworkInformation::GetConnectionProfiles().ok() };
+    apply_connections(n, primary, others.into_iter().flatten().filter_map(|p| connection(&p)));
+    if let Some(physical) = physical_route() {
+        n.primary = physical;
+    }
 }
 
 struct Wlan {
@@ -480,6 +574,42 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn route_changes_use_cost_and_favour_wired_on_ties() {
+        use Transport::{Ethernet, Wifi};
+        assert_eq!(preferred_route([(Wifi, 50), (Ethernet, 10)].into_iter()), Some(Ethernet));
+        assert_eq!(preferred_route([(Ethernet, 55), (Wifi, 30)].into_iter()), Some(Wifi));
+        assert_eq!(preferred_route([(Wifi, 40), (Ethernet, 40)].into_iter()), Some(Ethernet));
+        assert_eq!(preferred_route([(Wifi, 50)].into_iter()), Some(Wifi));
+        assert_eq!(preferred_route(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn primary_and_associated_networks_are_independent() {
+        let mut n = Net::default();
+        let cable = Connection { kind: Transport::Ethernet, online: true, name: String::new(), bars: 0 };
+        let mut wifi = Connection { kind: Transport::Wifi, online: false, name: "Sample".into(), bars: 3 };
+        apply_connections(&mut n, Some(cable.clone()), [wifi.clone()].into_iter());
+        assert_eq!(n.primary, Transport::Ethernet);
+        assert!(n.online && n.wireless && !n.wifi_online);
+        assert_eq!((n.name.as_str(), n.bars), ("Sample", 3));
+        wifi.online = true;
+        apply_connections(&mut n, Some(cable.clone()), [wifi.clone()].into_iter());
+        assert_eq!(n.primary, Transport::Ethernet);
+        assert!(n.wifi_online);
+        apply_connections(&mut n, Some(wifi.clone()), std::iter::empty());
+        assert_eq!(n.primary, Transport::Wifi);
+        assert!(n.online && n.wifi_online);
+        apply_connections(&mut n, Some(cable.clone()), std::iter::empty());
+        assert_eq!(n.primary, Transport::Ethernet);
+        assert!(!n.wireless && !n.wifi_online && n.name.is_empty() && n.bars == 0);
+        apply_connections(&mut n, None, [wifi, cable].into_iter());
+        assert_eq!(n.primary, Transport::Ethernet);
+        apply_connections(&mut n, None, std::iter::empty());
+        assert_eq!(n.primary, Transport::Offline);
+        assert!(!n.online && !n.wireless && n.name.is_empty());
+    }
+
     #[test]
     fn nearby_is_distinct_from_saved_and_respects_security() {
         let mut a = WLAN_AVAILABLE_NETWORK { wlanSignalQuality: 50, dot11DefaultAuthAlgorithm: DOT11_AUTH_ALGO_RSNA_PSK, bSecurityEnabled: true.into(), ..Default::default() };

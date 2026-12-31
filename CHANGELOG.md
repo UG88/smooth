@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.3
+
+### Dynamic Island
+
+- The island sits opposite the taskbar. Hover to open it or click to keep it open. Turn it off in Settings → Bar to put the pill back on the taskbar.
+- When idle, the island shrinks to a small, shadowless handle. During playback, hover over the sound bars to pause. Open Music for seeking, player switching and volume controls.
+- Use Tools for system stats, weather, screenshots and shortcuts. Quick notes stay on your PC.
+
+### Clock and reminders
+
+- Start a preset timer, record stopwatch laps or run a focus session. Timer, focus and calendar alerts ring for four seconds. Dismiss an alert or snooze it for five minutes.
+- Preview sounds and choose which alerts you hear in Settings → Notifications.
+
+### Network status
+
+- The taskbar and Quick Settings now show Ethernet when the wired connection is in use. Wi-Fi controls stay available when both adapters are connected.
+
+Independent UG88 edition of fursonek/smooth, modified December 31, 2026. Distributed under GNU GPL v3 without warranty. The installer and release include the matching source and licenses.
+
 ## 0.5.2
 
 ### Smoother settings and panels

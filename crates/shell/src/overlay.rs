@@ -158,6 +158,9 @@ pub struct Overlay {
     held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
+    /// Last rendered placement, so switching edges never animates across the screen.
+    detached: bool,
+    pub slim_island: bool,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
     /// What was out of sight goes to its new place unseen.
@@ -220,6 +223,8 @@ impl Overlay {
             held: None,
             region: vec![],
             side: Side::Here,
+            detached: false,
+            slim_island: false,
             alone: false,
             unseen: false,
             restore_scroll: None,
@@ -293,6 +298,13 @@ impl Overlay {
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.tip));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
+        let switched = self.detached != st.cfg.bar.dynamic_island;
+        self.detached = st.cfg.bar.dynamic_island;
+        if self.detached && self.slim_island && !matches!(grown, Some((Island::Pill, _))) && st.pill() == Pill::Idle {
+            if let Some((_, r)) = places.iter_mut().find(|(i, _)| *i == Island::Pill) {
+                *r = layout::island_rect(self.ctx, st.cfg.bar.edge, views::bar::SLIM_HANDLE);
+            }
+        }
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
@@ -313,14 +325,19 @@ impl Overlay {
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
+            let anchor = if layout::detached(st, *i) { (0.5, 1.0 - edge.1) } else { edge };
             let what = panel.as_ref().map(|p| &p.what).filter(|w| grows_from(w) == Some(*i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
+                    if switched && *i == Island::Pill {
+                        s.glass.set_anchor(anchor.0, anchor.1)?;
+                        s.glass.lift(0.0, None)?;
+                    }
                     let held = shown.held.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     let spring = match panel {
-                        _ if held || unseen => None,
+                        _ if held || unseen || switched => None,
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
@@ -339,7 +356,7 @@ impl Overlay {
                     self.bar.push((*i, s));
                 }
                 None => {
-                    let s = Surface::new(&cx, &self.style, size, &what, *r, edge, 0.0)?;
+                    let s = Surface::new(&cx, &self.style, size, &what, *r, anchor, 0.0)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first && restore.is_some() && self.side.shows(*i) {
@@ -524,7 +541,8 @@ impl Overlay {
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - height } else { 0 };
             v.push((0, y, self.m.w, y + height, 0));
         }
-        let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
+        // Extending a detached pill to the dock edge would intercept a whole column of the desktop.
+        let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && !layout::detached(st, b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
         for r in resting {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
@@ -575,7 +593,7 @@ impl Overlay {
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
-            let below = || matches!(f.what, What::Island(_)).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
+            let below = || matches!(f.what, What::Island(i) if !layout::detached(st, i)).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
         })
@@ -625,6 +643,11 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
+            if layout::detached(st, i) {
+                let rest = Away { x: 0.0, y: 0.0, scale: 1.0 };
+                let _ = if on { c.enter(rest, None, Duration::ZERO, motion.content_out()) } else { c.leave(rest, None, Duration::ZERO, motion.content_out()) };
+                continue;
+            }
             let f = far(s.rect);
             // Gathered under the pointer, from where they spread out.
             let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
@@ -692,6 +715,9 @@ impl Overlay {
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
+        if layout::detached(st, i) {
+            return;
+        }
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());

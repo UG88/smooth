@@ -124,6 +124,14 @@ impl App {
                 self.after(Tick::Windows, 200);
             }
 
+            Act::SkipSeconds(offset) => {
+                if let Some(t) = self.st.track.as_mut().filter(|t| t.can_seek && t.duration > 0.0) {
+                    t.position = (t.now() + f64::from(offset)).clamp(0.0, t.duration);
+                    t.at = Instant::now();
+                    let _ = self.to.media.send(media::Cmd::Seek(t.position));
+                    self.dirty |= topic::MEDIA;
+                }
+            }
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.
@@ -151,6 +159,56 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
+            Act::Alarm(snooze) => self.finish_alarm(snooze),
+            Act::CancelSnooze(i) => {
+                if i < self.st.snoozed.len() {
+                    self.st.snoozed.remove(i);
+                    self.schedule_snooze();
+                    self.dirty |= topic::TIMER;
+                }
+            }
+            Act::Lap => {
+                let watch = &mut self.st.watch;
+                if watch.since.is_some() {
+                    watch.laps.push(watch.elapsed(Instant::now()));
+                    self.dirty |= topic::TIMER;
+                }
+            }
+            Act::IslandPage(page) => {
+                self.set_field(None);
+                self.st.island_page = page;
+                if page == IslandPage::Notes && self.st.jots.is_none() {
+                    self.st.jots = Some(smooth_core::store::load(&crate::app::file("quick-notes.json")));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::CopyJot(i) => {
+                if self.st.jots.as_ref().and_then(|v| v.get(i)).is_some_and(|s| self.copy(s)) {
+                    self.close(true);
+                    self.say(tr("Copied"), tr("Quick notes"));
+                }
+            }
+            Act::DeleteJot(i) => {
+                if let Some(notes) = &mut self.st.jots {
+                    if i < notes.len() {
+                        notes.remove(i);
+                        self.unsaved.jots = true;
+                        self.after(Tick::Save, 400);
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+            }
+            Act::WatchToggle => {
+                self.st.watch.toggle(Instant::now());
+                self.sound(if self.st.watch.since.is_some() { crate::sounds::Cue::Start } else { crate::sounds::Cue::Pause });
+                self.dirty |= topic::TIMER;
+            }
+            Act::WatchReset => {
+                self.st.watch = Stopwatch::default();
+                self.sound(crate::sounds::Cue::Reset);
+                self.dirty |= topic::TIMER;
+            }
+            Act::PreviewSound(cue) => self.sound(cue),
 
             Act::Tab(t) => {
                 self.set_field(None);
@@ -447,6 +505,7 @@ impl App {
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {
+        self.finish_alarm(false);
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -507,6 +566,15 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Jot => {
+                if !text.is_empty() {
+                    self.st.jots.get_or_insert_with(Vec::new).insert(0, text);
+                    clear(self);
+                    self.unsaved.jots = true;
+                    self.after(Tick::Save, 400);
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let selected = if f == Field::Agenda { self.st.day } else { today };

@@ -331,7 +331,7 @@ fn list(ui: &mut Ui, mut a: Rect) {
     let sub = if n.wifi == Some(false) {
         tr("Wi-Fi is off")
     } else if connected {
-        if n.online {
+        if n.wifi_online {
             tr("Internet access")
         } else {
             tr("No internet")

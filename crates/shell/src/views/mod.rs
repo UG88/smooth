@@ -2,6 +2,7 @@
 pub mod bar;
 pub mod clips;
 pub mod home;
+mod island;
 pub mod menu;
 pub mod quick;
 pub mod settings;
@@ -76,13 +77,14 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Widget(I::Memory | I::Cpu | I::Disk) => STATS | ICONS,
+        What::Widget(I::Network) => STATS | ICONS | NET,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | SOUND | STATS | WEATHER | POWER | NET,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -109,7 +111,7 @@ pub fn key(st: &State, w: &What) -> String {
             p => format!("{p:?}"),
         },
         What::Island(i) => format!("{i:?}"),
-        What::Home => format!("home{:?}{}{}", st.tab, st.month, st.day.key()),
+        What::Home => format!("home{:?}{:?}{}{}", st.island_page, st.tab, st.month, st.day.key()),
         What::Clips => format!("clips{:?}", st.sort),
         What::Start => format!("start{}", st.draft(Field::Search).is_empty()),
         What::Update => format!("update{:?}", std::mem::discriminant(&st.update.stage)),
@@ -119,6 +121,8 @@ pub fn key(st: &State, w: &What) -> String {
 
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
+    // Leave the opposite edge usable on short displays. Home lays out its own scroll area.
+    let ctx = if st.cfg.bar.dynamic_island && matches!(w, What::Start | What::Clips | What::Update) { Ctx { h: ctx.h - crate::layout::STRIP + 12.0, ..ctx } } else { ctx };
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
@@ -145,6 +149,19 @@ pub fn flows(a: &What, b: &What) -> bool {
 /// A tip that names a colour shows it too.
 fn swatch(t: &str) -> Option<smooth_core::color::Color> {
     t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
+}
+
+pub fn decoration(st: &State, w: &What) -> smooth_compose::glass::Decoration {
+    use smooth_compose::glass::Decoration;
+    if matches!(w, What::Island(smooth_core::config::Island::Pill)) && st.cfg.bar.dynamic_island {
+        if st.pill() == Pill::Idle {
+            Decoration::ContentOnly
+        } else {
+            Decoration::Flat
+        }
+    } else {
+        Decoration::Panel
+    }
 }
 
 /// Corner radius of the glass.
