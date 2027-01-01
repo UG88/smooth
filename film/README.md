@@ -3,7 +3,23 @@
 Half a minute about Smooth, and a short silent loop for the top of a page. Everything you see is drawn by code:
 the program paints its own views (`smooth --render layers`), and `src/stage.py` puts them on glass.
 
-## Building it
+## README banner
+
+The silent 11-second loop uses Smooth’s own demo data. The island sits above the dock, opens Music and Clock,
+then counts down to an alert. The banner can be built without the film soundtrack, ffmpeg or a browser.
+
+On Windows, use Git Bash, Python with `numpy scipy pillow moderngl`, and a graphics driver with OpenGL 4.3.
+From the repository root, run
+
+```sh
+cargo build --release -p smooth-shell
+sh film/build.sh banner
+```
+
+This writes `docs/images/banner.webp` at 1280 × 360 and 30 frames per second. With the exported layers in place,
+run `python film/src/banner.py film/out/sample.webp --preview` to inspect selected frames as PNGs in `film/out`.
+
+## Building the full film
 
 You need Git Bash, Python with `numpy scipy pillow moderngl soundfile playwright`, ffmpeg, Edge and a graphics card.
 Save the music as `film/audio/kv-pool.mp3`, then:

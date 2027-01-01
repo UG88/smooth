@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
+<p align="center"><img src="docs/images/banner.webp" width="100%" alt="Smooth’s Dynamic Island above the taskbar expands to show music controls and stopwatch laps, then counts down to a timer alert and shrinks to its idle handle."></p>
 <h1 align="center">Smooth</h1>
 
 **Smooth · UG88 edition** is an independent modification of [fursonek/smooth](https://github.com/fursonek/smooth) by [UNTILGAMER (UG88)](https://github.com/UG88), modified December 31, 2026. Original work © Smooth contributors. This edition is free software under [GNU GPL version 3](LICENSE), without warranty. The original project retains its own authorship and is separate from this release.
